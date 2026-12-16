@@ -87,7 +87,8 @@ private:
 		QS1000_KEYON   = 1,
 		QS1000_PLAYING = 2,
 		QS1000_ADPCM   = 4,
-		QS1000_LOOP    = 8
+		QS1000_LOOP    = 8,
+		QS1000_RELEASE = 16
 	};
 
 	void start_voice(int ch);
@@ -126,6 +127,7 @@ private:
 		uint16_t          m_freq;
 		uint16_t          m_flags;
 		uint8_t           m_level;
+		float             m_env;      // 1, then decays from the key off
 
 		uint8_t           m_regs[16]; // FIXME
 
@@ -133,6 +135,10 @@ private:
 	};
 
 	qs1000_channel                  m_channels[QS1000_CHANNELS];
+
+	// one release step on a voice; false once it has faded out
+	bool release(qs1000_channel &chan, int32_t &sample);
+	float                           m_release_k = 1.0f;   // per output sample
 };
 
 

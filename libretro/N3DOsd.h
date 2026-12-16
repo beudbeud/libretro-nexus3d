@@ -103,4 +103,5 @@ private:
   uint32_t mSampleRate = 48000;
   std::mutex mAudioMutex;
   std::vector<int16_t> mAudioQueue;
+  bool mAfterLoad = false;
 };

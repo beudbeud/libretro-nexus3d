@@ -191,6 +191,9 @@ public:
 
 	void mapping_update();
 
+	// push everything up to now to the OSD (libretro core: once per frame)
+	void frame_update() { update(0); }
+
 	const char *resampler_type_names(u32 type) const;
 
 	u32 resampler_type() const { return m_resampler_type; }

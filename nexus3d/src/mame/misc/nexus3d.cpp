@@ -1312,8 +1312,10 @@ void nexus3d_state::nexus3d(machine_config &config)
 	m_qs1000b->set_external_rom(true);
 	m_qs1000b->p1_in().set_constant(0x01);
 	m_qs1000b->p3_in().set(FUNC(nexus3d_state::qs1000b_p3_r));
-	m_qs1000b->add_route(0, "speaker", 1.5, 0);
-	m_qs1000b->add_route(1, "speaker", 1.5, 1);
+	// 14.6: 1.5 before the velocity was applied, times the music level it
+	// took away (u107 plays these songs at velocity registers 04-11 of 7f)
+	m_qs1000b->add_route(0, "speaker", 14.6, 0);
+	m_qs1000b->add_route(1, "speaker", 14.6, 1);
 
 	// 0.38: the music level of the emulated path over attract and a fight
 	// (TimGM6mb; other SoundFonts differ by a few dB)

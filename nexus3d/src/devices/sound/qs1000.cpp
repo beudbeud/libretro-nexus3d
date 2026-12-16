@@ -37,7 +37,7 @@
     [20a] = ?
     [20b] = ?
     [20c] = ?
-    [20d] = Velocity
+    [20d] = Velocity (scales the voice level, 7f = full)
     [20e] = Channel select
     [20f] = Modulation
     [210] = Modulation
@@ -121,7 +121,8 @@
       every Nexus 3D sound effect), bit 3 ADPCM. Byte 12 bit 5: drum kit
       sample (the GM bank's only looped drum is played once, see start_voice)
     * Figure out unknown sound header parameters
-    * Figure out and implement envelopes and filters
+    * Figure out and implement envelopes and filters (a key off only starts
+      a fixed 50 ms release here)
     * Pitch bending
     * Dump the internal ROM
 
@@ -234,6 +235,10 @@ void qs1000_device::device_start()
 	// would be overkill so we opt for a fraction of that rate which
 	// gives reasonable results
 	m_stream = stream_alloc(0, 2, clock() / 32 / QS1000_RATE_DIV);
+	// Key off: the u107 MIDI player keys notes off with [200]2; a note then
+	// fading over ~50 ms matches a recording of the board better than the
+	// loop running on to its end (or a cut).
+	m_release_k = std::exp(-1.0f / (0.05f * m_stream->sample_rate()));
 
 	memory_region *const rom = memregion(DEVICE_SELF);
 	if (rom && rom->bytes() <= 0x1000000 && !(rom->bytes() & (rom->bytes() - 1)))
@@ -250,6 +255,7 @@ void qs1000_device::device_start()
 		chan.m_adpcm_signal = 0;
 		chan.m_freq = chan.m_flags = 0;
 		chan.m_level = 0xff;
+		chan.m_env = 1.0f;
 		std::fill(std::begin(chan.m_regs), std::end(chan.m_regs), 0);
 	}
 
@@ -267,6 +273,7 @@ void qs1000_device::device_start()
 		save_item(NAME(m_channels[i].m_freq), i);
 		save_item(NAME(m_channels[i].m_flags), i);
 		save_item(NAME(m_channels[i].m_level), i);
+		save_item(NAME(m_channels[i].m_env), i);
 		save_item(NAME(m_channels[i].m_regs), i);
 		save_item(NAME(m_channels[i].m_adpcm.m_signal), i);
 		save_item(NAME(m_channels[i].m_adpcm.m_step), i);
@@ -405,7 +412,7 @@ void qs1000_device::wave_w(offs_t offset, uint8_t data)
 			else if (data == 2)
 			{
 				// Key off
-				m_channels[ch].m_flags &= ~QS1000_KEYON;
+				m_channels[ch].m_flags = (m_channels[ch].m_flags & ~QS1000_KEYON) | QS1000_RELEASE;
 			}
 			m_wave_regs[0] = data;
 			break;
@@ -469,8 +476,8 @@ void qs1000_device::sound_stream_update(sound_stream &stream)
 	// Iterate over voices and accumulate sample data
 	for (auto & chan : m_channels)
 	{
-		int32_t lvol = chan.m_regs[6] * chan.m_regs[8];
-		int32_t rvol = chan.m_regs[7] * chan.m_regs[8];
+		int32_t lvol = chan.m_regs[6] * chan.m_regs[8] * chan.m_regs[0xd] / 0x7f;
+		int32_t rvol = chan.m_regs[7] * chan.m_regs[8] * chan.m_regs[0xd] / 0x7f;
 		if (chan.m_level != 0xff)
 		{
 			lvol = lvol * chan.m_level / 255;
@@ -485,7 +492,7 @@ void qs1000_device::sound_stream_update(sound_stream &stream)
 				{
 					if (chan.m_addr >= chan.m_loop_end)
 					{
-						if ((chan.m_flags & (QS1000_KEYON | QS1000_LOOP)) == (QS1000_KEYON | QS1000_LOOP) && chan.m_loop_end > chan.m_loop_start)
+						if ((chan.m_flags & QS1000_LOOP) && chan.m_loop_end > chan.m_loop_start)
 						{
 							chan.m_addr = chan.m_loop_start + (chan.m_addr - chan.m_loop_end) % (chan.m_loop_end - chan.m_loop_start);
 						}
@@ -523,6 +530,8 @@ void qs1000_device::sound_stream_update(sound_stream &stream)
 					chan.m_addr = (chan.m_addr + (chan.m_acc >> 18)) & (QS1000_ADDRESS_MASK << 1 | 1);
 					chan.m_acc &= ((1 << 18) - 1);
 
+					if ((chan.m_flags & QS1000_RELEASE) && !release(chan, result))
+						break;
 					stream.add_int(0, samp, result * lvol, 32768 << 14);
 					stream.add_int(1, samp, result * rvol, 32768 << 14);
 				}
@@ -533,7 +542,7 @@ void qs1000_device::sound_stream_update(sound_stream &stream)
 				{
 					if (chan.m_addr >= chan.m_loop_end)
 					{
-						if ((chan.m_flags & (QS1000_KEYON | QS1000_LOOP)) == (QS1000_KEYON | QS1000_LOOP) && chan.m_loop_end > chan.m_loop_start)
+						if ((chan.m_flags & QS1000_LOOP) && chan.m_loop_end > chan.m_loop_start)
 						{
 							chan.m_addr = chan.m_loop_start + (chan.m_addr - chan.m_loop_end) % (chan.m_loop_end - chan.m_loop_start);
 						}
@@ -552,18 +561,33 @@ void qs1000_device::sound_stream_update(sound_stream &stream)
 					int32_t const s0 = int8_t(rom_r(chan.m_addr) - 128);
 					int32_t const s1 = int8_t(rom_r(next) - 128);
 					int32_t const frac = chan.m_acc >> 10;
-					int32_t const result = (s0 * (256 - frac) + s1 * frac) >> 4;
+					int32_t result = (s0 * (256 - frac) + s1 * frac) >> 4;
 
 					chan.m_acc += chan.m_freq * QS1000_RATE_DIV;
 					chan.m_addr = (chan.m_addr + (chan.m_acc >> 18)) & QS1000_ADDRESS_MASK;
 					chan.m_acc &= ((1 << 18) - 1);
 
+					if ((chan.m_flags & QS1000_RELEASE) && !release(chan, result))
+						break;
 					stream.add_int(0, samp, result * lvol, 32768 << 16);
 					stream.add_int(1, samp, result * rvol, 32768 << 16);
 				}
 			}
 		}
 	}
+}
+
+
+bool qs1000_device::release(qs1000_channel &chan, int32_t &sample)
+{
+	chan.m_env *= m_release_k;
+	if (chan.m_env < 1.0f / 1024)
+	{
+		chan.m_flags &= ~QS1000_PLAYING;
+		return false;
+	}
+	sample = int32_t(sample * chan.m_env);
+	return true;
 }
 
 
@@ -630,6 +654,7 @@ void qs1000_device::start_voice(int ch)
 	m_channels[ch].m_loop_end = loop_end;
 	m_channels[ch].m_freq = freq;
 	m_channels[ch].m_level = word1 & 0xff;
+	m_channels[ch].m_env = 1.0f;
 	// Byte 12 bit 5 is only set on drum kit samples: the player never keys
 	// them off, and without the envelope a looped one would ring forever.
 	bool const loop = (byte8 & 0x80) && !(rom_r(base + 12) & 0x20);

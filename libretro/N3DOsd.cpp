@@ -90,6 +90,10 @@ void N3DOsd::update(bool skipRedraw)
   }
   mFrameCount++;
 
+  // The frame's audio, up to this vblank: a fixed amount of emulated time per
+  // frame, whatever the 50 Hz stream timer did in between.
+  mMachine->sound().frame_update();
+
   // Producer side of the frame gate.
   std::unique_lock<std::mutex> lock(mGateMutex);
   mFrameProduced = true;
@@ -191,10 +195,15 @@ void N3DOsd::DrainAudio(std::vector<int16_t>& outSamples)
 {
   std::lock_guard<std::mutex> guard(mAudioMutex);
   // MAME's sound manager hands over the whole span between the save and the
-  // load right after a state load (seconds of audio): keep the last 4 frames.
-  size_t const cap = (size_t)mSampleRate / 15 * 2;
-  if (mAudioQueue.size() > cap)
-    mAudioQueue.erase(mAudioQueue.begin(), mAudioQueue.end() - (std::ptrdiff_t)cap);
+  // load with the first frame run after a state load (seconds of audio): keep
+  // the last frame of it.
+  if (mAfterLoad && !mAudioQueue.empty())
+  {
+    size_t const cap = (size_t)mSampleRate / 60 * 2;
+    if (mAudioQueue.size() > cap)
+      mAudioQueue.erase(mAudioQueue.begin(), mAudioQueue.end() - (std::ptrdiff_t)cap);
+    mAfterLoad = false;
+  }
   outSamples.swap(mAudioQueue);
   mAudioQueue.clear();
 }
@@ -203,4 +212,5 @@ void N3DOsd::DropPendingAudio()
 {
   std::lock_guard<std::mutex> guard(mAudioMutex);
   mAudioQueue.clear();
+  mAfterLoad = true;
 }

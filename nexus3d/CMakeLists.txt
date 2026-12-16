@@ -38,6 +38,9 @@ set(MAME_INCLUDES
 
 # MAME defines (verbatim from the generated makefiles)
 set(MAME_DEFINES LSB_FIRST CRLF=2 NDEBUG INLINE_LEVEL=5 DEBUGLEVEL=0 LITTLEENDIAN=1 ZLIB_CONST)
+# Audio effects on the emulation thread: the effects thread drops whole stream
+# updates when it runs late, and delivers them at a time set by the host.
+list(APPEND MAME_DEFINES SOUND_DISABLE_THREADING)
 if(CMAKE_SIZEOF_VOID_P EQUAL 8)
   list(APPEND MAME_DEFINES PTR64=1)
 endif()
