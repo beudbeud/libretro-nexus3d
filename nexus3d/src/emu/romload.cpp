@@ -613,7 +613,12 @@ void rom_load_manager::verify_length_and_hash(emu_file *file, std::string_view n
 	else
 	{
 		// verify checksums
-		util::hash_collection const &acthashes(file->hashes(hashes.hash_types()));
+		// nexus3d: the CRC alone when there is one (the archive gives it, the SHA1 of the 264 MB
+		// NAND took a pass over it); a mismatch still reports both
+		std::string types = hashes.hash_types();
+		if (types.find(util::hash_collection::HASH_CRC) != std::string::npos)
+			types = std::string(1, util::hash_collection::HASH_CRC);
+		util::hash_collection const &acthashes(file->hashes(types));
 		if (hashes != acthashes)
 		{
 			// otherwise, it's just bad

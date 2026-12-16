@@ -24,10 +24,13 @@ EXT_SRC = ('.cpp', '.c', '.h', '.hpp', '.ipp', '.hxx', '.inc', '.lst')
 
 # Replaced by libretro stand-ins kept in the tree (see nexus3d/src/emu/http.h).
 STUBBED = {'emu/http.h', 'emu/http.cpp', 'emu/drivers/testcpu.cpp'}   # testcpu drags PowerPC and the UML recompiler in
+# Removed from the tree and not to come back: the ARM's UML recompiler (arm7sljit.cpp replaces it, the
+# ARM reaches its memory through arm7bus.h, not emumem).
+DROPPED = {'devices/cpu/arm7/arm7drc.hxx', 'devices/cpu/arm7/arm7tdrc.hxx'}
 
 def cp(rel):
     """Copy one src-relative file, return True when new."""
-    if rel in STUBBED or not os.path.isfile(os.path.join(SRC, rel)):
+    if rel in STUBBED or rel in DROPPED or not os.path.isfile(os.path.join(SRC, rel)):
         return False
     dst = os.path.join(DST, rel)
     if os.path.exists(dst):

@@ -40,6 +40,18 @@ struct Offsets
 };
 Offsets O;
 
+// The bus's watched windows (arm7bus.h), host offsets from main RAM: a direct
+// store into one is reported as the bus reports its own
+struct Watch
+{
+	sljit_sw off;
+	sljit_sw bytes;
+	void *fn;
+	void *ctx;
+};
+Watch W[arm7_bus::MAX_WATCH];
+int NW = 0;
+
 constexpr sljit_s32 ST = SLJIT_MEM1(SLJIT_S0);
 constexpr sljit_s32 LOCAL = SLJIT_MEM1(SLJIT_SP);
 
@@ -418,7 +430,7 @@ struct Emitter
 	}
 
 	//! After a store to the host address in R1: a granule of main RAM holding code noted
-	void code_check()
+	void code_check(uint32_t bytes)
 	{
 		op2(SLJIT_SUB, SLJIT_R1, 0, SLJIT_R1, 0, ST, O.mainram);
 		sljit_jump *const other = sljit_emit_cmp(C, SLJIT_GREATER_EQUAL, SLJIT_R1, 0, SLJIT_IMM, kRam);
@@ -427,7 +439,43 @@ struct Emitter
 		op1(SLJIT_MOV_U8, SLJIT_R3, 0, SLJIT_MEM2(SLJIT_R3, SLJIT_R1), 0);
 		code_hits.push_back({ sljit_emit_cmp(C, SLJIT_NOT_EQUAL | SLJIT_32, SLJIT_R3, 0, SLJIT_IMM, 0), nullptr });
 		code_hits.back().back = label();
+		watch_check(other, bytes);
+	}
+
+	//! Outside main RAM (R1: the host offset from it, reached through other): a store into a
+	//! watched window reported, out of line
+	void watch_check(sljit_jump *other, uint32_t bytes)
+	{
+		if (!NW)
+		{
+			here(other);
+			return;
+		}
+		sljit_jump *const done = sljit_emit_jump(C, SLJIT_JUMP);
 		here(other);
+		for (int i = 0; i < NW; i++)
+		{
+			op2(SLJIT_SUB, SLJIT_R3, 0, SLJIT_R1, 0, SLJIT_IMM, W[i].off);
+			watch_hits.push_back({ sljit_emit_cmp(C, SLJIT_LESS, SLJIT_R3, 0, SLJIT_IMM, W[i].bytes), nullptr, i, bytes });
+		}
+		here(done);
+		sljit_label *const back = label();
+		for (size_t k = watch_hits.size() - NW; k < watch_hits.size(); k++)
+			watch_hits[k].back = back;
+	}
+	struct WatchHit { sljit_jump *j; sljit_label *back; int w; uint32_t bytes; };
+	std::vector<WatchHit> watch_hits;
+	void emit_watch_hits()
+	{
+		for (const WatchHit &h : watch_hits)
+		{
+			sljit_set_label(h.j, label());
+			op1(SLJIT_MOV32, SLJIT_R1, 0, SLJIT_R3, 0);
+			op1(SLJIT_MOV, SLJIT_R0, 0, SLJIT_IMM, sljit_sw(W[h.w].ctx));
+			op1(SLJIT_MOV32, SLJIT_R2, 0, SLJIT_IMM, h.bytes);
+			call(W[h.w].fn, SLJIT_ARGS3V(P, 32, 32));
+			goto_label(h.back);
+		}
 	}
 
 	//! A load (address in R0) to R2, or a store (address in R0, value in R2).
@@ -485,7 +533,7 @@ struct Emitter
 				op2(SLJIT_AND, SLJIT_R1, 0, SLJIT_R1, 0, SLJIT_IMM, a == S32 ? ~sljit_sw(3) : ~sljit_sw(1));
 			op1(a == S32 ? SLJIT_MOV32 : a == S16 ? SLJIT_MOV32_U16 : SLJIT_MOV32_U8, SLJIT_MEM1(SLJIT_R1), 0, SLJIT_R2, 0);
 			// code written to: noted out of line, the instruction finishes and the block leaves
-			code_check();
+			code_check(a == S32 ? 4 : a == S16 ? 2 : 1);
 			stored = true;
 			break;
 		}
@@ -1059,6 +1107,12 @@ void arm7_sljit::setup()
 		fatalerror("[arm7sljit] %s: no main RAM in place at 0\n", m_cpu.tag());
 	if (m_cpu.m_archRev != 4 || (m_cpu.m_archFlags & (cpu_t::ARCHFLAG_MODE26 | cpu_t::ARCHFLAG_E)) || m_cpu.m_endian != ENDIANNESS_LITTLE)
 		fatalerror("[arm7sljit] %s: an ARMv4 (little endian, no 26-bit modes) only\n", m_cpu.tag());
+	NW = m_cpu.m_bus.watches();
+	for (int i = 0; i < NW; i++)
+	{
+		const arm7_bus::watch &w = m_cpu.m_bus.watched(i);
+		W[i] = Watch{ sljit_sw(w.base - m_cpu.m_jit.mainram), sljit_sw(w.bytes), reinterpret_cast<void *>(w.fn), w.ctx };
+	}
 	m_codemap.assign(kRamSize >> kGranuleShift, 0);
 	m_cpu.m_jit.codemap = m_codemap.data();
 	m_map = static_cast<MapEntry *>(std::calloc(size_t(1) << (32 - kPageShift), sizeof(MapEntry)));
@@ -1207,7 +1261,7 @@ uint32_t arm7_sljit::read_phys(uint32_t paddr)
 {
 	if (paddr < kRamSize)
 		return *reinterpret_cast<const uint32_t *>(m_cpu.m_jit.mainram + paddr);
-	return m_cpu.m_pr32(paddr);
+	return m_cpu.m_program->read_dword(paddr);
 }
 
 
@@ -1822,7 +1876,7 @@ arm7_sljit::Block *arm7_sljit::compile(uint32_t pc, uint32_t mode, uint32_t flag
 					E.call(reinterpret_cast<void *>(h_code_written), SLJIT_ARGS2V(P, 32));
 				}
 				E.here(clean);
-				E.here(other);
+				E.watch_check(other, 4 * cnt);
 				E.stored = true;
 			}
 			sljit_jump *const done = sljit_emit_jump(C, SLJIT_JUMP);
@@ -1915,6 +1969,7 @@ arm7_sljit::Block *arm7_sljit::compile(uint32_t pc, uint32_t mode, uint32_t flag
 
 	E.emit_stubs();
 	E.emit_code_hits();
+	E.emit_watch_hits();
 	E.emit_slows();
 	E.emit_irq_sites();
 	b->code = sljit_generate_code(C, 0, nullptr);

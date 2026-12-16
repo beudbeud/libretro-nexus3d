@@ -56,10 +56,11 @@ public:
 	nexus3d_state(const machine_config &mconfig, device_type type, const char *tag)
 		: driver_device(mconfig, type, tag),
 		m_maincpu(*this, "maincpu"),
-		m_mainram(*this, "mainram"),
-		m_fbram(*this, "fbram"),
-		m_texram(*this, "texram"),
-		m_vtxram(*this, "vtxram"),
+		m_mainram(*this, "mainram", 0x02000000, ENDIANNESS_LITTLE),
+		m_fbram(*this, "fbram", 0x01000000, ENDIANNESS_LITTLE),
+		m_texram(*this, "texram", 0x08000000, ENDIANNESS_LITTLE),
+		m_vtxram(*this, "vtxram", 0x01000000, ENDIANNESS_LITTLE),
+		m_ram46(*this, "ram46", 0x01000000, ENDIANNESS_LITTLE),
 		m_nand(*this, "nand"),
 		m_screen(*this, "screen"),
 		m_palette(*this, "palette"),
@@ -74,11 +75,17 @@ public:
 	void init_acheartf();
 
 private:
-	required_device<cpu_device> m_maincpu;
-	required_shared_ptr<uint32_t> m_mainram;
-	required_shared_ptr<uint32_t> m_fbram;
-	required_shared_ptr<uint32_t> m_texram;
-	required_shared_ptr<uint32_t> m_vtxram;
+	required_device<arm7_cpu_device> m_maincpu;
+	memory_share_creator<uint32_t> m_mainram;
+	memory_share_creator<uint32_t> m_fbram;
+	memory_share_creator<uint32_t> m_texram;
+	memory_share_creator<uint32_t> m_vtxram;
+	memory_share_creator<uint32_t> m_ram46;
+
+	// The ARM's bus (arm7bus.h): the RAM in place, the rest decoded here
+	// (the old nexus3d_map, kept under #if 0).
+	uint32_t bus_r(offs_t a, uint32_t mem_mask);
+	void bus_w(offs_t a, uint32_t data, uint32_t mem_mask);
 
 	// VRENDER 3D rasteriser (see vrender_w).
 	uint32_t m_vregs[0x100]{};
@@ -108,7 +115,6 @@ private:
 	std::vector<uint64_t> m_hw_texdirty;
 	uint64_t m_hw_fbdirty[(0x12c000 / 0x500 + 63) / 64]{};
 	bool m_hw_texany = false, m_hw_fbany = false;
-	memory_passthrough_handler m_hw_textap, m_hw_fbtap;
 	void hw_flush();
 	void hw_triangle(float const *v0, float const *v1, float const *v2, prim_state const &st, bool first);
 	[[gnu::always_inline]] inline uint16_t texel(prim_state const &st, int u, int v) const;
@@ -155,7 +161,6 @@ private:
 	virtual void video_start() override ATTR_COLD;
 	uint32_t screen_update(screen_device &screen, bitmap_ind16 &bitmap, const rectangle &cliprect);
 	void screen_vblank(int state);
-	void nexus3d_map(address_map &map) ATTR_COLD;
 
 	uint32_t m_intpend = 0, m_intmask = 0, m_intlevel = 0;
 	uint32_t int_pending_r();
@@ -166,8 +171,6 @@ private:
 	void IntReq(int level);
 
 	uint32_t vrender3d_status_r();
-	void rop_data_w(uint32_t data);
-	void rop_register_w(uint16_t data);
 	uint16_t gpio2_in_r();
 	uint16_t gpio15_in_r();
 	bool m_dip_ack = false;
@@ -287,16 +290,6 @@ uint32_t nexus3d_state::int_level_r()
 {
 	uint32_t const active = m_intpend & ~m_intmask;
 	return active ? std::countr_zero(active) : m_intlevel;
-}
-
-void nexus3d_state::rop_register_w(uint16_t data)
-{
-	//printf("%04x REG\n",data);
-}
-
-void nexus3d_state::rop_data_w(uint32_t data)
-{
-	//printf("%04x DATA\n",data);
 }
 
 // GPIO port 2 input. Pin 12 acknowledges each strobe (port 2 pin 13) of the
@@ -442,6 +435,85 @@ uint32_t nexus3d_state::crtc_vblank_r()
 	return (res<<16);
 }
 
+// What emumem made of the map below: an 8-bit handler on its byte lanes (in
+// lane order), a 16-bit one on its halves (offset in halfwords), umask32
+// 0xffff0000 the upper half only; reads of nothing (and nopr) answer 0.
+uint32_t nexus3d_state::bus_r(offs_t a, uint32_t mem_mask)
+{
+	uint32_t r = 0;
+	switch (a)
+	{
+	case 0x8c000000: return ~(g_n3d_joy[0].load() & 0xff);
+	case 0x8c800000: return ~(g_n3d_joy[1].load() & 0xff);
+	case 0x8d000000: return ~((g_n3d_joy[0].load() | g_n3d_joy[1].load()) >> 8 & 0xff);
+	case 0x9c000000:
+		for (int lane = 0; lane < 4; lane++)
+			if (mem_mask & (0xffu << 8 * lane))
+				r |= uint32_t(m_nand->data_r()) << 8 * lane;
+		return r;
+	case 0xc0000808: return int_mask_r();
+	case 0xc0000810: return int_pending_r();
+	case 0xc0000814: return int_level_r();
+	case 0xc0000d00:
+	case 0xc0000d04:
+		if (mem_mask & 0x0000ffff) r |= i2c_r((a - 0xc0000d00) >> 1);
+		if (mem_mask & 0xffff0000) r |= uint32_t(i2c_r(((a - 0xc0000d00) >> 1) + 1)) << 16;
+		return r;
+	case 0xc0000f4c: return (mem_mask & 0xffff0000) ? uint32_t(gpio2_in_r()) << 16 : 0;
+	case 0xc00010ec: return (mem_mask & 0xffff0000) ? uint32_t(gpio15_in_r()) << 16 : 0;
+	case 0xc0001844: return crtc_vblank_r();
+	case 0xe0000014: return vrender3d_status_r();
+	}
+	if (a - 0xc0000200 > 0xbc && machine().allow_logging() && !machine().side_effects_disabled())
+		m_maincpu->logerror("%s: unmapped program memory read from %08X & %08X\n", machine().describe_context(), a, mem_mask);
+	return 0;
+}
+
+void nexus3d_state::bus_w(offs_t a, uint32_t data, uint32_t mem_mask)
+{
+	if (a - 0xe0000000 < 0x400)
+	{
+		vrender_w((a - 0xe0000000) >> 2, data, mem_mask);
+		return;
+	}
+	switch (a)
+	{
+	case 0x8d800000:
+		if (mem_mask & 0xff)
+			snd_latch_w(data);
+		return;
+	case 0x9c000010:
+	case 0x9c000018:
+		for (int lane = 0; lane < 4; lane++)
+			if (mem_mask & (0xffu << 8 * lane))
+			{
+				if (a == 0x9c000010)
+					m_nand->command_w(data >> 8 * lane);
+				else
+					m_nand->address_w(data >> 8 * lane);
+			}
+		return;
+	case 0xc0000808: int_mask_w(0, data, mem_mask); return;
+	case 0xc0000810: int_ack_w(data); return;
+	case 0xc0000d00:
+	case 0xc0000d04:
+		if (mem_mask & 0x0000ffff) i2c_w((a - 0xc0000d00) >> 1, data);
+		if (mem_mask & 0xffff0000) i2c_w(((a - 0xc0000d00) >> 1) + 1, data >> 16);
+		return;
+	case 0xc0001c24:
+	case 0xc0001c28:
+		draw_target_w((a - 0xc0001c24) >> 2, data, mem_mask);
+		return;
+	case 0xc0000800:   // the interrupt acknowledge, also written to 0x810
+	case 0xc0000910:   // "ROP" data and register, nothing done with them
+	case 0xc000091c:
+		return;
+	}
+	if (machine().allow_logging() && !machine().side_effects_disabled())
+		m_maincpu->logerror("%s: unmapped program memory write to %08X = %08X & %08X\n", machine().describe_context(), a, data, mem_mask);
+}
+
+#if 0   // the ARM's address map under emumem, now bus_r/bus_w and the RAM of machine_start
 void nexus3d_state::nexus3d_map(address_map &map)
 {
 	map(0x00000000, 0x01ffffff).ram().share("mainram");
@@ -501,6 +573,7 @@ void nexus3d_state::nexus3d_map(address_map &map)
 //  map(0xe0000300, 0xe00003ff) GTE constant vector registers
 
 }
+#endif
 
 static INPUT_PORTS_START( nexus3d )
 INPUT_PORTS_END
@@ -992,27 +1065,41 @@ void nexus3d_state::machine_start()
 		timer_alloc(FUNC(nexus3d_state::pcprof_sample), this)->adjust(attotime::from_usec(2), 0, attotime::from_usec(2));
 		machine().add_notifier(MACHINE_NOTIFY_EXIT, machine_notify_delegate(&nexus3d_state::pcprof_dump, this));
 	}
+	arm7_bus &bus = m_maincpu->bus();
+	bus.set_handlers(this,
+			[] (void *ctx, offs_t a, u32 mem_mask) { return static_cast<nexus3d_state *>(ctx)->bus_r(a, mem_mask); },
+			[] (void *ctx, offs_t a, u32 data, u32 mem_mask) { static_cast<nexus3d_state *>(ctx)->bus_w(a, data, mem_mask); });
+	bus.add_memory(0x00000000, 0x01ffffff, m_mainram.target(), true);
+	bus.add_memory(0x02000000, 0x02ffffff, m_fbram.target(), true);   // video RAM: two 640x480 RGB565 frame buffers, then 8bpp textures (the game uses all 16 MB)
+	// More RAM, all used: the game decodes data at 0x03000000-0x0331ffff, keeps
+	// vertex rings at 0x0372c000 (sprites and the stage) and 0x03740000 up
+	// (the fighters), and writes 0x03a6-0x03dd, 0x0409-0x0440 and 0x046c.
+	bus.add_memory(0x03000000, 0x03ffffff, m_vtxram.target(), true);
+	bus.add_memory(0x04000000, 0x04ffffff, m_ram46.target(), true);
+	// Texture RAM: pages of 1024x1024 RGB565 texels, tiled (see texel()).
+	bus.add_memory(0x60000000, 0x67ffffff, m_texram.target(), true);
+
 	g_n3d_hw.texram = reinterpret_cast<uint16_t const *>(m_texram.target());
 	if (g_n3d_hw.enabled)
 	{
-		// The CPU writes through these taps (they take the pages off the JIT's
-		// direct map) to mark what the next draw has to send to the GPU.
+		// What the CPU writes (the bus and the recompiler report it) marks
+		// what the next draw has to send to the GPU: 2 KB texture tiles, and
+		// rows of the two frame buffers. The CPU clears those and prints the
+		// boot messages in them; it never reads them back (checked over
+		// attract, menus and a fight).
 		m_hw_texdirty.assign(m_texram.bytes() / 0x800 / 64, 0);
-		address_space &space = m_maincpu->space(AS_PROGRAM);
-		m_hw_textap = space.install_write_tap(0x60000000, 0x60000000 + m_texram.bytes() - 1, "hw_tex",
-				[this](offs_t offset, u32 &, u32) {
-					uint32_t const tile = (offset - 0x60000000) >> 11;
-					m_hw_texdirty[tile / 64] |= uint64_t(1) << (tile % 64);
-					m_hw_texany = true;
-				}, &m_hw_textap);
-		// The CPU clears the two frame buffers and prints the boot messages in
-		// them; it never reads them back (checked over attract, menus and a fight).
-		m_hw_fbtap = space.install_write_tap(0x02000000, 0x02000000 + 0x12c000 - 1, "hw_fb",
-				[this](offs_t offset, u32 &, u32) {
-					uint32_t const row = (offset - 0x02000000) / 0x500;
-					m_hw_fbdirty[row / 64] |= uint64_t(1) << (row % 64);
-					m_hw_fbany = true;
-				}, &m_hw_fbtap);
+		bus.add_watch(m_texram.target(), m_texram.bytes(), [] (void *ctx, u32 offset, u32 bytes) {
+					nexus3d_state &st = *static_cast<nexus3d_state *>(ctx);
+					for (uint32_t tile = offset >> 11; tile <= (offset + bytes - 1) >> 11; tile++)
+						st.m_hw_texdirty[tile / 64] |= uint64_t(1) << (tile % 64);
+					st.m_hw_texany = true;
+				}, this);
+		bus.add_watch(m_fbram.target(), 0x12c000, [] (void *ctx, u32 offset, u32 bytes) {
+					nexus3d_state &st = *static_cast<nexus3d_state *>(ctx);
+					for (uint32_t row = offset / 0x500; row <= (offset + bytes - 1) / 0x500; row++)
+						st.m_hw_fbdirty[row / 64] |= uint64_t(1) << (row % 64);
+					st.m_hw_fbany = true;
+				}, this);
 		machine().save().register_postload(save_prepost_delegate([] { g_n3d_hw.full_upload = true; }, "hw_full_upload"));
 	}
 	save_item(NAME(m_i2c));
@@ -1122,7 +1209,7 @@ void nexus3d_state::qs1000_p1_w(uint8_t data)
 void nexus3d_state::machine_reset()
 {
 	// the first part of the flash ROM automatically gets copied to RAM
-	memcpy(m_mainram, memregion("nand")->base(), 4 * 1024);
+	memcpy(m_mainram.target(), memregion("nand")->base(), 4 * 1024);
 	g_n3d_hw.full_upload = true;
 }
 
@@ -1142,7 +1229,6 @@ void nexus3d_state::nexus3d(machine_config &config)
 	/* basic machine hardware */
 	ARM920T(config, m_maincpu, 200000000);
 	NVRAM(config, "eeprom", nvram_device::DEFAULT_ALL_1);
-	m_maincpu->set_addrmap(AS_PROGRAM, &nexus3d_state::nexus3d_map);
 
 	SCREEN(config, m_screen);
 	m_screen->set_raw((XTAL(14'318'181)*2), 454*2, 0, 640, 262*2, 0, 480); // not accurate, needs CRTC understanding

@@ -19,6 +19,7 @@
 #pragma once
 
 #include "arm7dasm.h"
+#include "arm7bus.h"
 
 #include "cpu/n3d_trace.h"
 
@@ -65,6 +66,9 @@ public:
 	void set_address_exception(bool enable) { m_address_exception = enable; }
 
 	uint32_t vector_base() const;
+
+	// nexus3d: the bus, set up by the driver (arm7bus.h)
+	arm7_bus &bus() { return m_bus; }
 
 protected:
 	enum arm_arch_flag : uint32_t;
@@ -123,8 +127,6 @@ protected:
 	void set_fiq(int state);
 
 	address_space_config m_program_config;
-	memory_access<32, 2, 0, ENDIANNESS_LITTLE>::cache m_cachele;
-	memory_access<32, 2, 0, ENDIANNESS_BIG>::cache m_cachebe;
 
 	uint32_t m_r[/*NUM_REGS*/37];
 
@@ -189,9 +191,8 @@ protected:
 	bool m_pendingSwi;
 	bool m_pending_interrupt;
 	endianness_t m_endian;
-	address_space *m_program;
-	std::function<u32 (offs_t)> m_pr32;
-	std::function<const void * (offs_t)> m_prptr;
+	arm7_bus m_bus;
+	arm7_bus *const m_program = &m_bus;
 
 	/* Coprocessor Registers */
 	uint32_t m_control;
@@ -283,7 +284,7 @@ protected:
 	virtual uint32_t arm7_cpu_read16(offs_t addr);
 	virtual uint8_t arm7_cpu_read8(offs_t addr);
 
-	virtual uint32_t insn_fetch_word(offs_t addr) { return m_pr32(addr); }
+	virtual uint32_t insn_fetch_word(offs_t addr) { return m_program->read_dword(addr); }
 
 	// Coprocessor support
 	virtual void arm7_do_callback(uint32_t insn);

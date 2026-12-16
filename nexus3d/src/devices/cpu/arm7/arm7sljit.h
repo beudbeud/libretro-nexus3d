@@ -34,8 +34,10 @@
       translation when compiling. Data accesses go through a software map of
       4 KB virtual pages (a read and a write host offset each), filled after
       a slow access by the interpreter's own translation (its TLB, its
-      permissions, every 1 KB subpage allowed), RAM only (emumem's
-      get_read_ptr/get_write_ptr). Everything else (MMIO, an abort, a page
+      permissions, every 1 KB subpage allowed), RAM only (the bus's
+      get_read_ptr/get_write_ptr, arm7bus.h; a store into one of its
+      watched windows is reported to it out of line, as the bus itself
+      does). Everything else (MMIO, an abort, a page
       not filled yet, user mode) goes out of line to arm7_cpu_read/write*
       with R15 and icount as the interpreter has them. A CP15 write that
       changes a translation (control, TTB, domains, TLB operations, FCSE PID)

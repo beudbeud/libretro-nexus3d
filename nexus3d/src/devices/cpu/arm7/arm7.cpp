@@ -562,9 +562,8 @@ void arm60_cpu_device::arm7_rt_w_callback(offs_t offset, uint32_t data)
 
 device_memory_interface::space_config_vector arm7_cpu_device::memory_space_config() const
 {
-	return space_config_vector {
-		std::make_pair(AS_PROGRAM, &m_program_config)
-	};
+	// nexus3d: no emumem space, the bus is m_bus (arm7bus.h)
+	return space_config_vector();
 }
 
 void arm7_cpu_device::update_reg_ptr()
@@ -1203,7 +1202,7 @@ void arm7_cpu_device::translate_command(const std::vector<std::string_view> &par
 
 bool arm7_cpu_device::memory_translate(int spacenum, int intention, offs_t &address, address_space *&target_space)
 {
-	target_space = &space(spacenum);
+	target_space = nullptr;   // nexus3d: no emumem space
 	/* only applies to the program address space and only does something if the MMU's enabled */
 	if (spacenum == AS_PROGRAM && (m_control & COPRO_CTRL_MMU_EN))
 	{
@@ -1249,18 +1248,6 @@ void arm7_cpu_device::postload()
 void arm7_cpu_device::device_start()
 {
 	init_ce_kernel_addrs();
-
-	m_program = &space(AS_PROGRAM);
-
-	if(m_program->endianness() == ENDIANNESS_LITTLE) {
-		m_program->cache(m_cachele);
-		m_pr32 = [this](offs_t address) -> u32 { return m_cachele.read_dword(address); };
-		m_prptr = [this](offs_t address) -> const void * { return m_cachele.read_ptr(address); };
-	} else {
-		m_program->cache(m_cachebe);
-		m_pr32 = [this](offs_t address) -> u32 { return m_cachebe.read_dword(address); };
-		m_prptr = [this](offs_t address) -> const void * { return m_cachebe.read_ptr(address); };
-	}
 
 	save_item(NAME(m_insn_prefetch_depth));
 	save_item(NAME(m_insn_prefetch_count));
@@ -2691,7 +2678,7 @@ uint32_t arm946es_cpu_device::insn_fetch_word(offs_t addr)
 		return *reinterpret_cast<uint32_t *>(&ITCM[addr & 0x7ffc]);
 	}
 
-	return m_pr32(addr);
+	return m_program->read_dword(addr);
 }
 
 uint32_t arm946es_cpu_device::arm7_cpu_read32(offs_t addr)

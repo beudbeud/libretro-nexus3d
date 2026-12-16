@@ -91,15 +91,7 @@ private:
   bool mFrameReady = false;
   FILE* mTrace = nullptr;
   //! N3D_MMIO: (pc, address, 'R'/'W') -> (count, last value, last return address), written at exit.
-  std::map<std::tuple<uint32_t, uint32_t, char>, std::tuple<uint64_t, uint32_t, uint32_t>> mMmio;   // count, last value, last lr
-  memory_passthrough_handler mMmioTap;
-  bool mMmioInstalled = false;
-  std::string mMmioPath;
   //! N3D_SEQ=<file>:<first>:<last>: every access but the NAND's, in order, during those frames.
-  FILE* mSeq = nullptr;
-  uint64_t mSeqFirst = 0, mSeqLast = 0;
-  void InstallMmioTap();
-  void DumpMmio();
   uint64_t mFrameCount = 0;
 
   std::mutex mGateMutex;
