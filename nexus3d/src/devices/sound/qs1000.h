@@ -34,8 +34,6 @@ public:
 	qs1000_device(const machine_config &mconfig, const char *tag, device_t *owner, uint32_t clock);
 
 	void set_external_rom(bool external_rom) { m_external_rom = external_rom; }
-	// Voices repeat their loop until key off (off by default: no envelopes)
-	void set_looping(bool looping) { m_looping = looping; }
 	auto p1_in() { return m_in_p1_cb.bind(); }
 	auto p2_in() { return m_in_p2_cb.bind(); }
 	auto p3_in() { return m_in_p3_cb.bind(); }
@@ -88,13 +86,13 @@ private:
 	{
 		QS1000_KEYON   = 1,
 		QS1000_PLAYING = 2,
-		QS1000_ADPCM   = 4
+		QS1000_ADPCM   = 4,
+		QS1000_LOOP    = 8
 	};
 
 	void start_voice(int ch);
 
 	bool                    m_external_rom;
-	bool                    m_looping = false;
 
 	// Callbacks
 	devcb_read8             m_in_p1_cb;
@@ -123,6 +121,7 @@ private:
 		uint32_t          m_loop_end;
 		uint16_t          m_freq;
 		uint16_t          m_flags;
+		uint8_t           m_level;
 
 		uint8_t           m_regs[16]; // FIXME
 

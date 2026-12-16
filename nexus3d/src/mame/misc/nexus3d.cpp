@@ -1155,23 +1155,24 @@ void nexus3d_state::nexus3d(machine_config &config)
 	SAMSUNG_K9F2G08U0M(config, m_nand);
 
 	SPEAKER(config, "speaker", 2).front();
+	// x3: the chips' full scale leaves the mix peaking near -14 dBFS (worst
+	// case seen with music and effects together: about 7200 before the gain)
 	QS1000(config, m_qs1000, 24_MHz_XTAL);
 	m_qs1000->set_external_rom(true);
 	m_qs1000->p1_out().set(FUNC(nexus3d_state::qs1000_p1_w));
 	m_qs1000->p3_out().set(FUNC(nexus3d_state::qs1000_p3_w));
-	m_qs1000->add_route(0, "speaker", 1.0, 0);
-	m_qs1000->add_route(1, "speaker", 1.0, 1);
+	m_qs1000->add_route(0, "speaker", 3.0, 0);
+	m_qs1000->add_route(1, "speaker", 3.0, 1);
 
 	// The real board's second QS1000 runs its undumped internal GM firmware.
 	// u107 with P1.0 high (as on Eolith boards) takes its instrument tables
 	// from the bank at address 0: qs1001a has them there.
 	QS1000(config, m_qs1000b, 24_MHz_XTAL);
 	m_qs1000b->set_external_rom(true);
-	m_qs1000b->set_looping(true);
 	m_qs1000b->p1_in().set_constant(0x01);
 	m_qs1000b->p3_in().set(FUNC(nexus3d_state::qs1000b_p3_r));
-	m_qs1000b->add_route(0, "speaker", 1.0, 0);
-	m_qs1000b->add_route(1, "speaker", 1.0, 1);
+	m_qs1000b->add_route(0, "speaker", 3.0, 0);
+	m_qs1000b->add_route(1, "speaker", 3.0, 1);
 }
 
 

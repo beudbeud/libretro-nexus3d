@@ -89,7 +89,7 @@
     ^    ^    ^
     |    |    |
     |    |    +----- Sound descriptor pointer
-    |    +---------- ?
+    |    +---------- Low byte: level (ff = full, linear; GM bank 37-ff, Nexus 3D SFX all ff)
     +--------------- Playback frequency (fixed point value representing 24MHz clock periods)
 
     This in turn points to a 24 byte descriptor:
@@ -116,7 +116,10 @@
 
 
     TODO:
-    * Looping is currently disabled
+    * Byte 8 of the descriptor: bit 7 loops the sample while the key is held
+      (set on the GM bank's sustained instruments, clear on its drums and on
+      every Nexus 3D sound effect), bit 3 ADPCM. Byte 12 bit 5: drum kit
+      sample (the GM bank's only looped drum is played once, see start_voice)
     * Figure out unknown sound header parameters
     * Figure out and implement envelopes and filters
     * Pitch bending
@@ -239,6 +242,7 @@ void qs1000_device::device_start()
 		chan.m_acc = chan.m_start = chan.m_addr = chan.m_adpcm_addr = chan.m_loop_start = chan.m_loop_end = 0;
 		chan.m_adpcm_signal = 0;
 		chan.m_freq = chan.m_flags = 0;
+		chan.m_level = 0xff;
 		std::fill(std::begin(chan.m_regs), std::end(chan.m_regs), 0);
 	}
 
@@ -255,6 +259,7 @@ void qs1000_device::device_start()
 		save_item(NAME(m_channels[i].m_loop_end), i);
 		save_item(NAME(m_channels[i].m_freq), i);
 		save_item(NAME(m_channels[i].m_flags), i);
+		save_item(NAME(m_channels[i].m_level), i);
 		save_item(NAME(m_channels[i].m_regs), i);
 		save_item(NAME(m_channels[i].m_adpcm.m_signal), i);
 		save_item(NAME(m_channels[i].m_adpcm.m_step), i);
@@ -457,9 +462,13 @@ void qs1000_device::sound_stream_update(sound_stream &stream)
 	// Iterate over voices and accumulate sample data
 	for (auto & chan : m_channels)
 	{
-		uint8_t lvol = chan.m_regs[6];
-		uint8_t rvol = chan.m_regs[7];
-		uint8_t vol  = chan.m_regs[8];
+		int32_t lvol = chan.m_regs[6] * chan.m_regs[8];
+		int32_t rvol = chan.m_regs[7] * chan.m_regs[8];
+		if (chan.m_level != 0xff)
+		{
+			lvol = lvol * chan.m_level / 255;
+			rvol = rvol * chan.m_level / 255;
+		}
 
 		if (chan.m_flags & QS1000_PLAYING)
 		{
@@ -469,7 +478,7 @@ void qs1000_device::sound_stream_update(sound_stream &stream)
 				{
 					if (chan.m_addr >= chan.m_loop_end)
 					{
-						if (m_looping && (chan.m_flags & QS1000_KEYON) && chan.m_loop_end > chan.m_loop_start)
+						if ((chan.m_flags & (QS1000_KEYON | QS1000_LOOP)) == (QS1000_KEYON | QS1000_LOOP) && chan.m_loop_end > chan.m_loop_start)
 						{
 							chan.m_addr = chan.m_loop_start + (chan.m_addr - chan.m_loop_end) % (chan.m_loop_end - chan.m_loop_start);
 						}
@@ -488,10 +497,10 @@ void qs1000_device::sound_stream_update(sound_stream &stream)
 						if (chan.m_start + chan.m_adpcm_addr >= chan.m_loop_end)
 						{
 							chan.m_adpcm_addr = chan.m_loop_start - chan.m_start;
-							if (m_looping)
+							if (chan.m_flags & QS1000_LOOP)
 								chan.m_adpcm.restore();
 						}
-						if (m_looping && chan.m_start + chan.m_adpcm_addr == chan.m_loop_start)
+						if ((chan.m_flags & QS1000_LOOP) && chan.m_start + chan.m_adpcm_addr == chan.m_loop_start)
 						{
 							chan.m_adpcm.save();
 						}
@@ -507,8 +516,8 @@ void qs1000_device::sound_stream_update(sound_stream &stream)
 					chan.m_addr = (chan.m_addr + (chan.m_acc >> 18)) & (QS1000_ADDRESS_MASK << 1 | 1);
 					chan.m_acc &= ((1 << 18) - 1);
 
-					stream.add_int(0, samp, result * lvol * vol, 32768 << 14);
-					stream.add_int(1, samp, result * rvol * vol, 32768 << 14);
+					stream.add_int(0, samp, result * lvol, 32768 << 14);
+					stream.add_int(1, samp, result * rvol, 32768 << 14);
 				}
 			}
 			else
@@ -517,7 +526,7 @@ void qs1000_device::sound_stream_update(sound_stream &stream)
 				{
 					if (chan.m_addr >= chan.m_loop_end)
 					{
-						if (m_looping && (chan.m_flags & QS1000_KEYON) && chan.m_loop_end > chan.m_loop_start)
+						if ((chan.m_flags & (QS1000_KEYON | QS1000_LOOP)) == (QS1000_KEYON | QS1000_LOOP) && chan.m_loop_end > chan.m_loop_start)
 						{
 							chan.m_addr = chan.m_loop_start + (chan.m_addr - chan.m_loop_end) % (chan.m_loop_end - chan.m_loop_start);
 						}
@@ -528,14 +537,22 @@ void qs1000_device::sound_stream_update(sound_stream &stream)
 						}
 					}
 
-					int8_t result = read_byte(chan.m_addr) - 128;
+					// linear interpolation between sample points (the 8-bit GM samples
+					// run at 2-30 kHz: without it the images sound harsh)
+					uint32_t next = chan.m_addr + 1;
+					if (next >= chan.m_loop_end && (chan.m_flags & QS1000_LOOP) && chan.m_loop_end > chan.m_loop_start)
+						next = chan.m_loop_start;
+					int32_t const s0 = int8_t(read_byte(chan.m_addr) - 128);
+					int32_t const s1 = int8_t(read_byte(next) - 128);
+					int32_t const frac = chan.m_acc >> 10;
+					int32_t const result = (s0 * (256 - frac) + s1 * frac) >> 4;
 
 					chan.m_acc += chan.m_freq * QS1000_RATE_DIV;
 					chan.m_addr = (chan.m_addr + (chan.m_acc >> 18)) & QS1000_ADDRESS_MASK;
 					chan.m_acc &= ((1 << 18) - 1);
 
-					stream.add_int(0, samp, result * lvol * vol, 32768 << 12);
-					stream.add_int(1, samp, result * rvol * vol, 32768 << 12);
+					stream.add_int(0, samp, result * lvol, 32768 << 16);
+					stream.add_int(1, samp, result * rvol, 32768 << 16);
 				}
 			}
 		}
@@ -605,7 +622,11 @@ void qs1000_device::start_voice(int ch)
 	m_channels[ch].m_loop_start = loop_start;
 	m_channels[ch].m_loop_end = loop_end;
 	m_channels[ch].m_freq = freq;
-	m_channels[ch].m_flags = QS1000_PLAYING | QS1000_KEYON;
+	m_channels[ch].m_level = word1 & 0xff;
+	// Byte 12 bit 5 is only set on drum kit samples: the player never keys
+	// them off, and without the envelope a looped one would ring forever.
+	bool const loop = (byte8 & 0x80) && !(read_byte(base + 12) & 0x20);
+	m_channels[ch].m_flags = QS1000_PLAYING | QS1000_KEYON | (loop ? QS1000_LOOP : 0);
 
 	if (byte8 & 0x08)
 	{
