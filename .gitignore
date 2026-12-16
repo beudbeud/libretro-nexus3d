@@ -1,0 +1,11 @@
+# Artefacts de ce dépôt, à la racine. Ancrés : sans le "/" de tête, "build/"
+# emporte aussi nexus3d/src/3rdparty/softfloat3/build/, qui est une source
+# MAME, et le dépôt publié n'est alors plus compilable.
+/build/
+/build-*/
+/cmake-build-*/
+/screenshots/
+/-/
+*.o
+*.so
+/*.log

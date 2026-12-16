@@ -1,0 +1,3 @@
+3rdparty/expat/lib/xmlparse.c
+3rdparty/expat/lib/xmlrole.c
+3rdparty/expat/lib/xmltok.c
