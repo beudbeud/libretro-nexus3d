@@ -469,13 +469,11 @@ void qs1000_device::sound_stream_update(sound_stream &stream)
 				{
 					if (chan.m_addr >= chan.m_loop_end)
 					{
-#if 0 // Looping disabled until envelopes work
-						if (chan.m_flags & QS1000_KEYON)
+						if (m_looping && (chan.m_flags & QS1000_KEYON) && chan.m_loop_end > chan.m_loop_start)
 						{
-							chan.m_addr = chan.m_loop_start;
+							chan.m_addr = chan.m_loop_start + (chan.m_addr - chan.m_loop_end) % (chan.m_loop_end - chan.m_loop_start);
 						}
 						else
-#endif
 						{
 							chan.m_flags &= ~QS1000_PLAYING;
 							break;
@@ -490,13 +488,12 @@ void qs1000_device::sound_stream_update(sound_stream &stream)
 						if (chan.m_start + chan.m_adpcm_addr >= chan.m_loop_end)
 						{
 							chan.m_adpcm_addr = chan.m_loop_start - chan.m_start;
-#if 0 // Looping disabled until envelopes work
-							chan.m_adpcm.restore();
+							if (m_looping)
+								chan.m_adpcm.restore();
 						}
-						if (chan.m_start + chan.m_adpcm_addr == chan.m_loop_start)
+						if (m_looping && chan.m_start + chan.m_adpcm_addr == chan.m_loop_start)
 						{
 							chan.m_adpcm.save();
-#endif
 						}
 
 						uint8_t data = read_byte((chan.m_start + chan.m_adpcm_addr) >> 1);
@@ -520,13 +517,11 @@ void qs1000_device::sound_stream_update(sound_stream &stream)
 				{
 					if (chan.m_addr >= chan.m_loop_end)
 					{
-#if 0 // Looping disabled until envelopes work
-						if (chan.m_flags & QS1000_KEYON)
+						if (m_looping && (chan.m_flags & QS1000_KEYON) && chan.m_loop_end > chan.m_loop_start)
 						{
-							chan.m_addr = chan.m_loop_start;
+							chan.m_addr = chan.m_loop_start + (chan.m_addr - chan.m_loop_end) % (chan.m_loop_end - chan.m_loop_start);
 						}
 						else
-#endif
 						{
 							chan.m_flags &= ~QS1000_PLAYING;
 							break;

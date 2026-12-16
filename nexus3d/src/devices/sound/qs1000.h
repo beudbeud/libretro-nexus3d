@@ -34,6 +34,8 @@ public:
 	qs1000_device(const machine_config &mconfig, const char *tag, device_t *owner, uint32_t clock);
 
 	void set_external_rom(bool external_rom) { m_external_rom = external_rom; }
+	// Voices repeat their loop until key off (off by default: no envelopes)
+	void set_looping(bool looping) { m_looping = looping; }
 	auto p1_in() { return m_in_p1_cb.bind(); }
 	auto p2_in() { return m_in_p2_cb.bind(); }
 	auto p3_in() { return m_in_p3_cb.bind(); }
@@ -92,6 +94,7 @@ private:
 	void start_voice(int ch);
 
 	bool                    m_external_rom;
+	bool                    m_looping = false;
 
 	// Callbacks
 	devcb_read8             m_in_p1_cb;

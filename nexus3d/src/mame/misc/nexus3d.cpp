@@ -64,7 +64,8 @@ public:
 		m_screen(*this, "screen"),
 		m_palette(*this, "palette"),
 		m_qs1000(*this, "qs1000"),
-		m_qs1000_rom(*this, "qs1000:cpu")
+		m_qs1000_rom(*this, "qs1000:cpu"),
+		m_qs1000b(*this, "qs1000b")
 	{ }
 
 	void nexus3d(machine_config &config);
@@ -127,6 +128,22 @@ private:
 	void snd_latch_w(uint8_t data);
 	uint8_t qs1000_ext_r(offs_t offset);
 	void qs1000_p1_w(uint8_t data);
+
+	// Music: u46 sends General MIDI out of its UART (31250 baud) to a second
+	// QS1000, here running the QSound MIDI player u107 (Eolith boards) on the
+	// qs1001a GM bank. Its TxD pin drives the second chip's RxD: the level
+	// changes are queued with the sender's time, the receiver replays them at
+	// its own time. The sender is scheduled first in each timeslice, so the
+	// receiver never reads ahead of it.
+	required_device<qs1000_device> m_qs1000b;
+	static constexpr unsigned MIDI_QUEUE = 1024;
+	uint32_t m_midi_sec[MIDI_QUEUE]{};
+	int64_t m_midi_atto[MIDI_QUEUE]{};
+	uint8_t m_midi_level[MIDI_QUEUE]{};
+	uint32_t m_midi_head = 0, m_midi_tail = 0;
+	uint8_t m_midi_txd = 1, m_midi_rxd = 1;
+	void qs1000_p3_w(uint8_t data);
+	uint8_t qs1000b_p3_r();
 
 //  uint32_t nexus3d_unk2_r();
 //  uint32_t nexus3d_unk3_r();
@@ -1012,6 +1029,67 @@ void nexus3d_state::machine_start()
 	qcpu.space(AS_DATA).install_read_handler(0x0100, 0xffff, emu::rw_delegate(*this, FUNC(nexus3d_state::qs1000_ext_r)));
 	save_item(NAME(m_snd_latch));
 	save_item(NAME(m_qs_p1));
+
+	// Without u107 and qs1001a the second chip stays off (no music).
+	uint8_t *const midi = memregion("qs1000b:cpu")->base();
+	if (midi[0] == 0xff || memregion("qs1000b")->base()[0] == 0xff)
+		m_qs1000b->cpu().set_disable();
+	else
+	{
+		// u107 takes programs 0-2 (acoustic pianos) from the Eolith game ROM,
+		// not qs1001a. Point them at the one table set of qs1001a nothing else
+		// uses (0x3920, second layer 0x3b30), presumably the GM piano.
+		for (int prog = 0; prog < 3; prog++)
+		{
+			midi[0x1680 + prog] = 0x00;
+			midi[0x1700 + prog * 2] = 0x39;
+			midi[0x1701 + prog * 2] = 0x20;
+		}
+		for (int prog = 0; prog < 2; prog++)
+		{
+			midi[0x1800 + prog] = 0x00;
+			midi[0x1880 + prog * 2] = 0x3b;
+			midi[0x1881 + prog * 2] = 0x30;
+		}
+	}
+	save_item(NAME(m_midi_sec));
+	save_item(NAME(m_midi_atto));
+	save_item(NAME(m_midi_level));
+	save_item(NAME(m_midi_head));
+	save_item(NAME(m_midi_tail));
+	save_item(NAME(m_midi_txd));
+	save_item(NAME(m_midi_rxd));
+}
+
+void nexus3d_state::qs1000_p3_w(uint8_t data)
+{
+	uint8_t const txd = BIT(data, 1);
+	if (txd == m_midi_txd || m_qs1000b->cpu().disabled())
+		return;
+	m_midi_txd = txd;
+	if (m_midi_head - m_midi_tail == MIDI_QUEUE)
+		m_midi_tail++; // receiver far behind: drop the oldest edge
+	attotime const t = m_qs1000->cpu().local_time();
+	unsigned const i = m_midi_head++ % MIDI_QUEUE;
+	m_midi_sec[i] = t.seconds();
+	m_midi_atto[i] = t.attoseconds();
+	m_midi_level[i] = txd;
+}
+
+uint8_t nexus3d_state::qs1000b_p3_r()
+{
+	if (m_midi_tail == m_midi_head)
+		return 0xfe | m_midi_rxd;
+	attotime const now = m_qs1000b->cpu().local_time();
+	while (m_midi_tail != m_midi_head)
+	{
+		unsigned const i = m_midi_tail % MIDI_QUEUE;
+		if (attotime(m_midi_sec[i], m_midi_atto[i]) > now)
+			break;
+		m_midi_rxd = m_midi_level[i];
+		m_midi_tail++;
+	}
+	return 0xfe | m_midi_rxd;
 }
 
 void nexus3d_state::snd_latch_w(uint8_t data)
@@ -1076,15 +1154,24 @@ void nexus3d_state::nexus3d(machine_config &config)
 
 	SAMSUNG_K9F2G08U0M(config, m_nand);
 
-	// Only the QS1000 that runs u46 is emulated. It also sends MIDI out of its
-	// serial port (31250 baud), presumably to the second QS1000, which would
-	// run the undumped internal firmware on the qs1001a GM samples.
 	SPEAKER(config, "speaker", 2).front();
 	QS1000(config, m_qs1000, 24_MHz_XTAL);
 	m_qs1000->set_external_rom(true);
 	m_qs1000->p1_out().set(FUNC(nexus3d_state::qs1000_p1_w));
+	m_qs1000->p3_out().set(FUNC(nexus3d_state::qs1000_p3_w));
 	m_qs1000->add_route(0, "speaker", 1.0, 0);
 	m_qs1000->add_route(1, "speaker", 1.0, 1);
+
+	// The real board's second QS1000 runs its undumped internal GM firmware.
+	// u107 with P1.0 high (as on Eolith boards) takes its instrument tables
+	// from the bank at address 0: qs1001a has them there.
+	QS1000(config, m_qs1000b, 24_MHz_XTAL);
+	m_qs1000b->set_external_rom(true);
+	m_qs1000b->set_looping(true);
+	m_qs1000b->p1_in().set_constant(0x01);
+	m_qs1000b->p3_in().set(FUNC(nexus3d_state::qs1000b_p3_r));
+	m_qs1000b->add_route(0, "speaker", 1.0, 0);
+	m_qs1000b->add_route(1, "speaker", 1.0, 1);
 }
 
 
@@ -1104,9 +1191,11 @@ ROM_START( acheart )
 	ROM_LOAD( "u44.bin",     0x400000, 0x200000, CRC(b9723bdf) SHA1(769090ada7375ecb3d0bc10e89fe74a8e89129f2) )
 	ROM_LOAD( "u45.bin",     0x600000, 0x200000, CRC(1c6a3169) SHA1(34a2ca00a403dc1e3909ed1c55320cf2bbd9d49e) )
 
-	// GM wavetable of the second, unemulated QS1000. Missing from this set
-	// ("should be the same"): optional, loaded when present, unused for now.
-	ROM_REGION( 0x080000, "wavetable", ROMREGION_ERASEFF )
+	// Music QS1000: not in the dump. Optional: the QSound MIDI player of the
+	// Eolith boards (u107) and the GM sample bank (also found by CRC).
+	ROM_REGION( 0x8000, "qs1000b:cpu", ROMREGION_ERASEFF )
+	ROM_LOAD_OPTIONAL( "qs1000_midi.u107", 0x0000, 0x8000, CRC(afd5263d) SHA1(71ace1b749d8a6b84d08b97185e7e512d04e4b8d) )
+	ROM_REGION( 0x080000, "qs1000b", ROMREGION_ERASEFF )
 	ROM_LOAD_OPTIONAL( "qs1001a",  0x000000, 0x80000, CRC(d13c6407) SHA1(57b14f97c7d4f9b5d9745d3571a0b7115fbe3176) )
 ROM_END
 
@@ -1126,9 +1215,11 @@ ROM_START( acheartf )
 	ROM_LOAD( "u44.bin",     0x400000, 0x200000, CRC(b9723bdf) SHA1(769090ada7375ecb3d0bc10e89fe74a8e89129f2) )
 	ROM_LOAD( "u45.bin",     0x600000, 0x200000, CRC(1c6a3169) SHA1(34a2ca00a403dc1e3909ed1c55320cf2bbd9d49e) )
 
-	// GM wavetable of the second, unemulated QS1000. Missing from this set
-	// ("should be the same"): optional, loaded when present, unused for now.
-	ROM_REGION( 0x080000, "wavetable", ROMREGION_ERASEFF )
+	// Music QS1000: not in the dump. Optional: the QSound MIDI player of the
+	// Eolith boards (u107) and the GM sample bank (also found by CRC).
+	ROM_REGION( 0x8000, "qs1000b:cpu", ROMREGION_ERASEFF )
+	ROM_LOAD_OPTIONAL( "qs1000_midi.u107", 0x0000, 0x8000, CRC(afd5263d) SHA1(71ace1b749d8a6b84d08b97185e7e512d04e4b8d) )
+	ROM_REGION( 0x080000, "qs1000b", ROMREGION_ERASEFF )
 	ROM_LOAD_OPTIONAL( "qs1001a",  0x000000, 0x80000, CRC(d13c6407) SHA1(57b14f97c7d4f9b5d9745d3571a0b7115fbe3176) )
 ROM_END
 
