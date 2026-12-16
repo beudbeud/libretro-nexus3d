@@ -3,7 +3,7 @@
 A standalone libretro core for the Examu **Nexus 3D** arcade board, built from a
 subset of MAME 0.289. It runs **Arcana Heart Full** (`acheartf`).
 
-Target: Recalbox on Raspberry Pi 5 (GLES 3.0). It also builds and runs on x86-64 Linux.
+It runs on Linux x86-64 and aarch64 (GL 3.3 or GLES 3.0).
 
 ## Status
 
