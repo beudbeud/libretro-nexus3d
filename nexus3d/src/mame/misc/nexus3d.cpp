@@ -385,8 +385,11 @@ void nexus3d_state::nexus3d_map(address_map &map)
 	map(0x00000000, 0x01ffffff).ram().share("mainram");
 	map(0x02000000, 0x02ffffff).ram().share("fbram"); // video RAM: two 640x480 RGB565 frame buffers, then 8bpp textures (the game uses all 16 MB)
 
-	map(0x03720000, 0x0373ffff).ram().share("vtxram"); // 3d FIFO, boundary tbd: vertex data the primitives at 0xe0000070 point to
-	map(0x046c0000, 0x046fffff).ram().share("ram46"); // """
+	// More RAM, all used: the game decodes data at 0x03000000-0x0331ffff, keeps
+	// vertex rings at 0x0372c000 (sprites and the stage) and 0x03740000 up
+	// (the fighters), and writes 0x03a6-0x03dd, 0x0409-0x0440 and 0x046c.
+	map(0x03000000, 0x03ffffff).ram().share("vtxram");
+	map(0x04000000, 0x04ffffff).ram().share("ram46");
 
 	// Texture RAM: pages of 1024x1024 RGB565 texels, tiled (see texel()).
 	map(0x60000000, 0x67ffffff).ram().share("texram");
@@ -473,8 +476,9 @@ INPUT_PORTS_END
 //   target, 0xb8 = clip 01df027f (479, 639).
 // - 0x70..0x84 draw one primitive (0x8ef48, built at 0x8f17c): 0x78 points
 //   (low byte = vertex count - 1, 3 seen) at 16-float vertices x, y, z, w, ?,
-//   ?, ?, ?, a, r, g, b, u, v, ?, ? in the vertex ring at 0x0372c000, one
-//   primitive per 0x100 bytes (0x800 for stage quads). x/y are screen pixels
+//   ?, ?, ?, a, r, g, b, u, v, ?, ? in RAM at 0x03000000-0x03ffffff (rings
+//   at 0x0372c000 for sprites, 0x800 bytes a stage quad, and from 0x03740000
+//   for the fighters), one primitive per 0x100 bytes. x/y are screen pixels
 //   so far (z = w = 1). Colours and u/v are interpolated (Gouraud gradients
 //   make the menu backgrounds).
 // - Quads are 4 vertices: sprites give TL, TR, BL, BR (a strip, 0x70 =
@@ -591,9 +595,9 @@ void nexus3d_state::draw_primitive()
 	// primitive type table at 0xe3644 (the only type seen).
 	uint32_t const vptr = m_vregs[0x78 / 4] & ~0xff;
 	int const count = (m_vregs[0x78 / 4] & 0xff) + 1;
-	if (count < 3 || vptr < 0x03720000 || vptr + count * 64 > 0x03740000)
+	if (count < 3 || vptr < 0x03000000 || vptr + count * 64 > 0x04000000)
 		return;
-	float const *const fv = reinterpret_cast<float const *>(m_vtxram.target()) + (vptr - 0x03720000) / 4;
+	float const *const fv = reinterpret_cast<float const *>(m_vtxram.target()) + (vptr - 0x03000000) / 4;
 
 	// N3D_PRIMLOG=<first frame>:<last frame>:<file>: every primitive, its state and vertices.
 	static FILE *primlog = nullptr;
