@@ -15,6 +15,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 
 #include "../libretro/libretro.h"
 
@@ -45,7 +46,27 @@ static void Video(const void* data, unsigned width, unsigned height, size_t pitc
   gPitch = pitch;
 }
 
-static size_t AudioBatch(const int16_t* data, size_t frames) { (void)data; gSamples += frames; return frames; }
+// N3D_WAV=<file>: the audio as a 16-bit stereo WAV. The RMS of the last 60 frames is printed with the hash.
+static FILE* gWav;
+static double gSquares;
+static unsigned long gWindow;
+static size_t AudioBatch(const int16_t* data, size_t frames)
+{
+  gSamples += frames;
+  gWindow += frames;
+  for (size_t i = 0; i < frames * 2; i++)
+    gSquares += (double)data[i] * data[i];
+  if (gWav != NULL)
+    fwrite(data, 4, frames, gWav);
+  return frames;
+}
+
+static void WavHeader(FILE* f, unsigned rate, uint32_t bytes)
+{
+  uint32_t const h[11] = { 0x46464952, 36 + bytes, 0x45564157, 0x20746d66, 16, 0x00020001, rate, rate * 4, 0x00100004, 0x61746164, bytes };
+  fseek(f, 0, SEEK_SET);
+  fwrite(h, 4, 11, f);
+}
 static void AudioSample(int16_t l, int16_t r) { (void)l; (void)r; }
 static void InputPoll(void) {}
 // N3D_PRESS="frame:port:id:len,...": hold RetroPad button id on port for len frames.
@@ -153,6 +174,7 @@ int main(int argc, char** argv)
   SYM(retro_unload_game)
   SYM(retro_deinit)
   SYM(retro_serialize_size)
+  SYM(retro_get_system_av_info)
   SYM(retro_serialize)
   SYM(retro_unserialize)
 
@@ -171,6 +193,10 @@ int main(int argc, char** argv)
     return 1;
   }
   fprintf(stderr, "[TEST] retro_load_game OK\n");
+  struct retro_system_av_info av;
+  p_retro_get_system_av_info(&av);
+  if (getenv("N3D_WAV") != NULL && (gWav = fopen(getenv("N3D_WAV"), "wb")) != NULL)
+    WavHeader(gWav, (unsigned)av.timing.sample_rate, 0);
 
   // N3D_SAVE_AT=<frame>, N3D_LOAD_AT=<frame>: a state saved after one frame, loaded after the other
   unsigned const saveAt = getenv("N3D_SAVE_AT") ? (unsigned)atoi(getenv("N3D_SAVE_AT")) : 0;
@@ -190,11 +216,21 @@ int main(int argc, char** argv)
     if (frame == loadAt && state != NULL)
       fprintf(stderr, "[TEST] load at %u: %s\n", frame, p_retro_unserialize(state, stateSize) ? "OK" : "FAILED");
     if (frame % 60 == 0)
-      fprintf(stderr, "[TEST] frame %u %ux%u hash %016llx audio %lu\n", frame, gWidth, gHeight, (unsigned long long)FrameHash(), gSamples);
+    {
+      fprintf(stderr, "[TEST] frame %u %ux%u hash %016llx audio %lu rms %.0f\n", frame, gWidth, gHeight, (unsigned long long)FrameHash(), gSamples,
+              gWindow ? sqrt(gSquares / (2.0 * gWindow)) : 0.0);
+      gSquares = 0;
+      gWindow = 0;
+    }
     if (shotDir != NULL && (InList(shotList, frame) || (shotList == NULL && frame == frames)))
       WriteShot(shotDir, frame);
   }
 
+  if (gWav != NULL)
+  {
+    WavHeader(gWav, (unsigned)av.timing.sample_rate, (uint32_t)(gSamples * 4));
+    fclose(gWav);
+  }
   p_retro_unload_game();
   p_retro_deinit();
   return 0;

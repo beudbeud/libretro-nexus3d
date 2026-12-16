@@ -25,6 +25,8 @@
 #include "cpu/arm7/arm7.h"
 #include "machine/nvram.h"
 #include "machine/nandflash.h"
+#include "sound/qs1000.h"
+#include "speaker.h"
 #include "emupal.h"
 #include "screen.h"
 #include "debugger.h"
@@ -57,7 +59,9 @@ public:
 		m_vtxram(*this, "vtxram"),
 		m_nand(*this, "nand"),
 		m_screen(*this, "screen"),
-		m_palette(*this, "palette")
+		m_palette(*this, "palette"),
+		m_qs1000(*this, "qs1000"),
+		m_qs1000_rom(*this, "qs1000:cpu")
 	{ }
 
 	void nexus3d(machine_config &config);
@@ -88,6 +92,18 @@ private:
 	required_device<samsung_k9f2g08u0m_device> m_nand;
 	required_device<screen_device> m_screen;
 	required_device<palette_device> m_palette;
+
+	// Sound: the ARM writes command bytes to a latch at 0x8d800000; the
+	// QS1000's 8051 (program u46) takes them on INT0 and reads them at data
+	// address 0x100 with P1.7 low, then pulses P1.6. With P1.5 low its MOVX
+	// reads go to u46 instead, 64 KB bank in P1.0-P1.4.
+	required_device<qs1000_device> m_qs1000;
+	required_region_ptr<uint8_t> m_qs1000_rom;
+	uint8_t m_snd_latch = 0;
+	uint8_t m_qs_p1 = 0xff;
+	void snd_latch_w(uint8_t data);
+	uint8_t qs1000_ext_r(offs_t offset);
+	void qs1000_p1_w(uint8_t data);
 
 //  uint32_t nexus3d_unk2_r();
 //  uint32_t nexus3d_unk3_r();
@@ -398,6 +414,8 @@ void nexus3d_state::nexus3d_map(address_map &map)
 	map(0x8c000000, 0x8c000003).lr32(NAME([] { return ~(g_n3d_joy[0].load() & 0xff); }));
 	map(0x8c800000, 0x8c800003).lr32(NAME([] { return ~(g_n3d_joy[1].load() & 0xff); }));
 	map(0x8d000000, 0x8d000003).lr32(NAME([] { return ~((g_n3d_joy[0].load() | g_n3d_joy[1].load()) >> 8 & 0xff); }));
+
+	map(0x8d800000, 0x8d800000).w(FUNC(nexus3d_state::snd_latch_w));
 
 	// flash
 	map(0x9C000000, 0x9C000003).r(m_nand, FUNC(nand_device::data_r));
@@ -775,6 +793,42 @@ void nexus3d_state::machine_start()
 	save_item(NAME(m_i2c_count));
 	save_item(NAME(m_i2c_addr));
 	save_item(NAME(m_i2c_skip));
+
+	// The 8051 runs the whole first 64 KB of u46 (the device maps 32 KB) and
+	// reads its external data space through qs1000_ext_r (0x200-0x211 stay
+	// the wavetable registers, write only).
+	auto &qcpu = m_qs1000->cpu();
+	qcpu.space(AS_PROGRAM).install_rom(0x0000, 0xffff, &m_qs1000_rom[0]);
+	qcpu.space(AS_DATA).install_read_handler(0x0100, 0xffff, emu::rw_delegate(*this, FUNC(nexus3d_state::qs1000_ext_r)));
+	save_item(NAME(m_snd_latch));
+	save_item(NAME(m_qs_p1));
+}
+
+void nexus3d_state::snd_latch_w(uint8_t data)
+{
+	m_snd_latch = data;
+	if (std::getenv("N3D_SNDLOG")) std::fprintf(stderr, "SND W %02x %s pc51=%04x\n", data, machine().time().as_string(4), m_qs1000->cpu().pc());
+	m_qs1000->cpu().set_input_line(MCS51_INT0_LINE, ASSERT_LINE);
+}
+
+uint8_t nexus3d_state::qs1000_ext_r(offs_t offset)
+{
+	if (!BIT(m_qs_p1, 7))
+	{
+		if (std::getenv("N3D_SNDLOG")) std::fprintf(stderr, "SND R %02x\n", m_snd_latch);
+		return m_snd_latch;
+	}
+	if (!BIT(m_qs_p1, 5))
+		return m_qs1000_rom[((m_qs_p1 & 0x1f) << 16 | (offset + 0x100)) & (m_qs1000_rom.length() - 1)];
+	return 0xff;
+}
+
+void nexus3d_state::qs1000_p1_w(uint8_t data)
+{
+	// P1.6 low: the command byte was taken.
+	if (BIT(m_qs_p1, 6) && !BIT(data, 6))
+		m_qs1000->cpu().set_input_line(MCS51_INT0_LINE, CLEAR_LINE);
+	m_qs_p1 = data;
 }
 
 void nexus3d_state::machine_reset()
@@ -810,6 +864,16 @@ void nexus3d_state::nexus3d(machine_config &config)
 	PALETTE(config, "palette", palette_device::RGB_565);
 
 	SAMSUNG_K9F2G08U0M(config, m_nand);
+
+	// Only the QS1000 that runs u46 is emulated. It also sends MIDI out of its
+	// serial port (31250 baud), presumably to the second QS1000, which would
+	// run the undumped internal firmware on the qs1001a GM samples.
+	SPEAKER(config, "speaker", 2).front();
+	QS1000(config, m_qs1000, 24_MHz_XTAL);
+	m_qs1000->set_external_rom(true);
+	m_qs1000->p1_out().set(FUNC(nexus3d_state::qs1000_p1_w));
+	m_qs1000->add_route(0, "speaker", 1.0, 0);
+	m_qs1000->add_route(1, "speaker", 1.0, 1);
 }
 
 
@@ -818,15 +882,21 @@ ROM_START( acheart )
 	ROM_REGION( 0x10800898, "nand", 0 ) /* ARM 32 bit code */
 	ROM_LOAD( "arcanaheart.u1",     0x000000, 0x10800898, CRC(109bf439) SHA1(33fd39355923ef384d5eaeec8ae3f296509bde93) )
 
-	ROM_REGION( 0x200000, "user2", 0 ) // QDSP stuff
-	ROM_LOAD( "u38.bin",     0x000000, 0x200000, CRC(29ecfba3) SHA1(ab02c7a579a3c05a19b79e42342fd5ed84c7b046) )
-	ROM_LOAD( "u39.bin",     0x000000, 0x200000, CRC(eef0b1ee) SHA1(5508e6b2f0ae1555662793313a05e94a87599890) )
-	ROM_LOAD( "u44.bin",     0x000000, 0x200000, CRC(b9723bdf) SHA1(769090ada7375ecb3d0bc10e89fe74a8e89129f2) )
-	ROM_LOAD( "u45.bin",     0x000000, 0x200000, CRC(1c6a3169) SHA1(34a2ca00a403dc1e3909ed1c55320cf2bbd9d49e) )
+	// QS1000 8051 program (first 64 KB) and sequence data (64 KB banks)
+	ROM_REGION( 0x200000, "qs1000:cpu", 0 )
 	ROM_LOAD( "u46.bin",     0x000000, 0x200000, CRC(1e8a7e73) SHA1(3270bc359b266e57debf8fd4283a46e08d679ae2) )
 
-	ROM_REGION( 0x080000, "wavetable", ROMREGION_ERASEFF ) /* QDSP wavetable rom */
-//  ROM_LOAD( "qs1001a",  0x000000, 0x80000, CRC(d13c6407) SHA1(57b14f97c7d4f9b5d9745d3571a0b7115fbe3176) ) // missing from this set, but should be the same
+	// QS1000 samples: header table at 0 of u38, sample data up to 0x7d4aee
+	ROM_REGION( 0x1000000, "qs1000", ROMREGION_ERASEFF )
+	ROM_LOAD( "u38.bin",     0x000000, 0x200000, CRC(29ecfba3) SHA1(ab02c7a579a3c05a19b79e42342fd5ed84c7b046) )
+	ROM_LOAD( "u39.bin",     0x200000, 0x200000, CRC(eef0b1ee) SHA1(5508e6b2f0ae1555662793313a05e94a87599890) )
+	ROM_LOAD( "u44.bin",     0x400000, 0x200000, CRC(b9723bdf) SHA1(769090ada7375ecb3d0bc10e89fe74a8e89129f2) )
+	ROM_LOAD( "u45.bin",     0x600000, 0x200000, CRC(1c6a3169) SHA1(34a2ca00a403dc1e3909ed1c55320cf2bbd9d49e) )
+
+	// GM wavetable of the second, unemulated QS1000. Missing from this set
+	// ("should be the same"): optional, loaded when present, unused for now.
+	ROM_REGION( 0x080000, "wavetable", ROMREGION_ERASEFF )
+	ROM_LOAD_OPTIONAL( "qs1001a",  0x000000, 0x80000, CRC(d13c6407) SHA1(57b14f97c7d4f9b5d9745d3571a0b7115fbe3176) )
 ROM_END
 
 
@@ -834,15 +904,21 @@ ROM_START( acheartf )
 	ROM_REGION( 0x10800898, "nand", 0 ) /* ARM 32 bit code */
 	ROM_LOAD( "arcanaheartfull.u1",     0x000000, 0x10800898, CRC(54b57a9d) SHA1(dee5a43b3aea854d2b98869dca74c57b66fb06eb))
 
-	ROM_REGION( 0x200000, "user2", 0 ) // QDSP stuff
-	ROM_LOAD( "u38.bin",     0x000000, 0x200000, CRC(29ecfba3) SHA1(ab02c7a579a3c05a19b79e42342fd5ed84c7b046) )
-	ROM_LOAD( "u39.bin",     0x000000, 0x200000, CRC(eef0b1ee) SHA1(5508e6b2f0ae1555662793313a05e94a87599890) )
-	ROM_LOAD( "u44.bin",     0x000000, 0x200000, CRC(b9723bdf) SHA1(769090ada7375ecb3d0bc10e89fe74a8e89129f2) )
-	ROM_LOAD( "u45.bin",     0x000000, 0x200000, CRC(1c6a3169) SHA1(34a2ca00a403dc1e3909ed1c55320cf2bbd9d49e) )
+	// QS1000 8051 program (first 64 KB) and sequence data (64 KB banks)
+	ROM_REGION( 0x200000, "qs1000:cpu", 0 )
 	ROM_LOAD( "u46.bin",     0x000000, 0x200000, CRC(1e8a7e73) SHA1(3270bc359b266e57debf8fd4283a46e08d679ae2) )
 
-	ROM_REGION( 0x080000, "wavetable", ROMREGION_ERASEFF ) /* QDSP wavetable rom */
-//  ROM_LOAD( "qs1001a",  0x000000, 0x80000, CRC(d13c6407) SHA1(57b14f97c7d4f9b5d9745d3571a0b7115fbe3176) ) // missing from this set, but should be the same
+	// QS1000 samples: header table at 0 of u38, sample data up to 0x7d4aee
+	ROM_REGION( 0x1000000, "qs1000", ROMREGION_ERASEFF )
+	ROM_LOAD( "u38.bin",     0x000000, 0x200000, CRC(29ecfba3) SHA1(ab02c7a579a3c05a19b79e42342fd5ed84c7b046) )
+	ROM_LOAD( "u39.bin",     0x200000, 0x200000, CRC(eef0b1ee) SHA1(5508e6b2f0ae1555662793313a05e94a87599890) )
+	ROM_LOAD( "u44.bin",     0x400000, 0x200000, CRC(b9723bdf) SHA1(769090ada7375ecb3d0bc10e89fe74a8e89129f2) )
+	ROM_LOAD( "u45.bin",     0x600000, 0x200000, CRC(1c6a3169) SHA1(34a2ca00a403dc1e3909ed1c55320cf2bbd9d49e) )
+
+	// GM wavetable of the second, unemulated QS1000. Missing from this set
+	// ("should be the same"): optional, loaded when present, unused for now.
+	ROM_REGION( 0x080000, "wavetable", ROMREGION_ERASEFF )
+	ROM_LOAD_OPTIONAL( "qs1001a",  0x000000, 0x80000, CRC(d13c6407) SHA1(57b14f97c7d4f9b5d9745d3571a0b7115fbe3176) )
 ROM_END
 
 void nexus3d_state::init_acheart()
@@ -863,5 +939,5 @@ void nexus3d_state::init_acheartf()
 } // anonymous namespace
 
 
-GAME( 2005, acheart,  0, nexus3d, nexus3d, nexus3d_state, init_acheart,  ROT0, "Examu", "Arcana Heart",      MACHINE_NO_SOUND | MACHINE_NOT_WORKING )
-GAME( 2006, acheartf, 0, nexus3d, nexus3d, nexus3d_state, init_acheartf, ROT0, "Examu", "Arcana Heart Full", MACHINE_NO_SOUND | MACHINE_NOT_WORKING ) // has a "for use in Japan" texture uploaded at startup right after framebuffer space
+GAME( 2005, acheart,  0, nexus3d, nexus3d, nexus3d_state, init_acheart,  ROT0, "Examu", "Arcana Heart",      MACHINE_IMPERFECT_SOUND | MACHINE_NOT_WORKING )
+GAME( 2006, acheartf, 0, nexus3d, nexus3d, nexus3d_state, init_acheartf, ROT0, "Examu", "Arcana Heart Full", MACHINE_IMPERFECT_SOUND | MACHINE_NOT_WORKING ) // has a "for use in Japan" texture uploaded at startup right after framebuffer space

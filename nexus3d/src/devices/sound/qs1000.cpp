@@ -230,7 +230,17 @@ void qs1000_device::device_start()
 	// The QS1000 operates at 24MHz. Creating a stream at that rate
 	// would be overkill so we opt for a fraction of that rate which
 	// gives reasonable results
-	m_stream = stream_alloc(0, 2, clock() / 32);
+	m_stream = stream_alloc(0, 2, clock() / 32 / QS1000_RATE_DIV);
+
+	// a key on before any parameter write must not read uninitialised registers
+	std::fill(std::begin(m_wave_regs), std::end(m_wave_regs), 0);
+	for (auto &chan : m_channels)
+	{
+		chan.m_acc = chan.m_start = chan.m_addr = chan.m_adpcm_addr = chan.m_loop_start = chan.m_loop_end = 0;
+		chan.m_adpcm_signal = 0;
+		chan.m_freq = chan.m_flags = 0;
+		std::fill(std::begin(chan.m_regs), std::end(chan.m_regs), 0);
+	}
 
 	save_item(NAME(m_wave_regs));
 
@@ -385,6 +395,24 @@ void qs1000_device::wave_w(offs_t offset, uint8_t data)
 				// Key off
 				m_channels[ch].m_flags &= ~QS1000_KEYON;
 			}
+			m_wave_regs[0] = data;
+			break;
+		}
+
+		case 0x0e:
+		{
+			// Nexus 3D (u46) starts a sound with [211]0 [200]1, the global
+			// parameters, then [20e]ch: no [200]0 follows, so the channel select
+			// after an armed [200]1 starts the voice. (Its [211]3 [20e]ch [200]0
+			// comes before the parameters and only restarts the channel briefly.)
+			m_wave_regs[offset] = data;
+			if (m_wave_regs[0x11] == 0 && m_wave_regs[0] == 1 && data < QS1000_CHANNELS)
+			{
+				for (int i = 0; i < 16; ++i)
+					m_channels[data].m_regs[i] = m_wave_regs[i];
+				start_voice(data);
+				m_wave_regs[0] = 0xff;
+			}
 			break;
 		}
 
@@ -471,18 +499,19 @@ void qs1000_device::sound_stream_update(sound_stream &stream)
 #endif
 						}
 
-						uint8_t data = read_byte(chan.m_start + (chan.m_adpcm_addr >> 1));
+						uint8_t data = read_byte((chan.m_start + chan.m_adpcm_addr) >> 1);
 						uint8_t nibble = (chan.m_adpcm_addr & 1 ? data : data >> 4) & 0xf;
 						chan.m_adpcm_signal = chan.m_adpcm.clock(nibble);
 					}
 
-					int8_t result = (chan.m_adpcm_signal >> 4);
-					chan.m_acc += chan.m_freq;
-					chan.m_addr = (chan.m_addr + (chan.m_acc >> 18)) & QS1000_ADDRESS_MASK;
+					// all 12 bits of the decoder (MAME kept the top 8), same level
+					int32_t result = chan.m_adpcm_signal;
+					chan.m_acc += chan.m_freq * QS1000_RATE_DIV;
+					chan.m_addr = (chan.m_addr + (chan.m_acc >> 18)) & (QS1000_ADDRESS_MASK << 1 | 1);
 					chan.m_acc &= ((1 << 18) - 1);
 
-					stream.add_int(0, samp, result * 4 * lvol * vol, 32768 << 12);
-					stream.add_int(1, samp, result * 4 * rvol * vol, 32768 << 12);
+					stream.add_int(0, samp, result * lvol * vol, 32768 << 14);
+					stream.add_int(1, samp, result * rvol * vol, 32768 << 14);
 				}
 			}
 			else
@@ -506,7 +535,7 @@ void qs1000_device::sound_stream_update(sound_stream &stream)
 
 					int8_t result = read_byte(chan.m_addr) - 128;
 
-					chan.m_acc += chan.m_freq;
+					chan.m_acc += chan.m_freq * QS1000_RATE_DIV;
 					chan.m_addr = (chan.m_addr + (chan.m_acc >> 18)) & QS1000_ADDRESS_MASK;
 					chan.m_acc &= ((1 << 18) - 1);
 
@@ -587,6 +616,12 @@ void qs1000_device::start_voice(int ch)
 	{
 		m_channels[ch].m_adpcm.reset();
 		m_channels[ch].m_adpcm_addr = -1;
+		// ADPCM addresses count nibbles: the header's are byte addresses and a
+		// sample spans its whole byte range (MAME stopped halfway through it)
+		m_channels[ch].m_start = start_addr << 1;
+		m_channels[ch].m_addr = start_addr << 1;
+		m_channels[ch].m_loop_start = loop_start << 1;
+		m_channels[ch].m_loop_end = loop_end << 1;
 //      m_channels[ch].m_adpcm_signal = -2;
 		m_channels[ch].m_flags |= QS1000_ADPCM;
 	}

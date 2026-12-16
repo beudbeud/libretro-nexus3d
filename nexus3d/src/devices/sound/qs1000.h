@@ -78,6 +78,9 @@ protected:
 private:
 	static constexpr unsigned QS1000_CHANNELS       = 32;
 	static constexpr offs_t   QS1000_ADDRESS_MASK   = 0x00ffffff;
+	// The stream runs at clock / 32 / QS1000_RATE_DIV (46875 Hz at 24 MHz rather
+	// than 750 kHz): the samples are 16 kHz at most, the cost is per output sample.
+	static constexpr unsigned QS1000_RATE_DIV       = 16;
 
 	enum
 	{

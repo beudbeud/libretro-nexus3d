@@ -58,11 +58,13 @@ cp(DRIVER)
 for f in ['arm7.cpp', 'arm7.h', 'arm7thmb.cpp', 'arm7ops.cpp', 'arm7core.h', 'arm7core.hxx', 'arm7drc.hxx',
           'arm7help.h', 'arm7tdrc.hxx', 'cecalls.hxx', 'arm7dasm.cpp', 'arm7dasm.h']:
     cp('devices/cpu/arm7/' + f)
-# The board's two QDSP QS1000 (not wired by the driver yet); the NVRAM that
+# The board's QDSP QS1000 (one of the two is emulated); the NVRAM that
 # backs the I2C settings EEPROM.
 for f in ['sound/qs1000', 'machine/nvram']:
     for e in ('.cpp', '.h'):
         cp('devices/' + f + e)
+# The QS1000's 8051: its opcode handlers are a .cpp no header includes.
+cp('devices/cpu/mcs51/mcs51ops.cpp')
 cp('frontend/mame/ui/menuitem.h')   # ui::menu_item, returned by osd_interface::get_slider_list
 
 # ---- include closure --------------------------------------------------------

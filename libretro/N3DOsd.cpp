@@ -254,6 +254,11 @@ void N3DOsd::sound_stream_sink_update(uint32_t, const int16_t* buffer, int sampl
 void N3DOsd::DrainAudio(std::vector<int16_t>& outSamples)
 {
   std::lock_guard<std::mutex> guard(mAudioMutex);
+  // MAME's sound manager hands over the whole span between the save and the
+  // load right after a state load (seconds of audio): keep the last 4 frames.
+  size_t const cap = (size_t)mSampleRate / 15 * 2;
+  if (mAudioQueue.size() > cap)
+    mAudioQueue.erase(mAudioQueue.begin(), mAudioQueue.end() - (std::ptrdiff_t)cap);
   outSamples.swap(mAudioQueue);
   mAudioQueue.clear();
 }
