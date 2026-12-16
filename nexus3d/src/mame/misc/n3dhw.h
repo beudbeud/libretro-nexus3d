@@ -57,6 +57,7 @@ struct n3d_hw_state
 	uint32_t display_base = 0x02000000;      // frame buffer to show
 	uint32_t color_key = 0;                  // 0xc0001c50: bit 16 on, RGB565 shown as black
 	uint16_t const *texram = nullptr;        // 64 pages of 1024 x 1024 words
+	uint16_t *fbram = nullptr;               // the two frame buffers: the GPU's copy goes there for a save state
 	std::atomic<bool> full_upload { true };  // texture RAM changed wholesale (start, state load, reset)
 
 	// Frontend side, machine parked: the frame's list, the recording restarts empty.

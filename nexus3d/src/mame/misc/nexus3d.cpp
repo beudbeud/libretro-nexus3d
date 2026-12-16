@@ -119,6 +119,15 @@ private:
 	uint64_t m_hw_fbdirty[(0x12c000 / 0x500 + 63) / 64]{};
 	bool m_hw_texany = false, m_hw_fbany = false;
 	void hw_flush();
+	void hw_postload();
+
+	// N3D_VAUDIT=1: what the emulation leaves out of the video, listed on
+	// stderr at exit: count, first frame and the first values seen.
+	struct vaudit_entry { uint64_t count = 0, first = 0; std::vector<uint32_t> values; bool more = false; };
+	std::map<std::pair<std::string_view, uint32_t>, vaudit_entry> m_vaudit;
+	bool m_vaudit_on = false;
+	void vaudit(std::string_view what, uint32_t where, uint32_t value);
+	void vaudit_dump();
 	void hw_triangle(float const *v0, float const *v1, float const *v2, prim_state const &st, bool first);
 	[[gnu::always_inline]] inline uint16_t texel(prim_state const &st, int u, int v) const;
 	[[gnu::always_inline]] inline uint16_t texword(uint32_t page, uint32_t x, uint32_t y) const;
@@ -477,6 +486,8 @@ uint32_t nexus3d_state::bus_r(offs_t a, uint32_t mem_mask)
 	}
 	if (a - 0xc0000200 > 0xbc && machine().allow_logging() && !machine().side_effects_disabled())
 		m_maincpu->logerror("%s: unmapped program memory read from %08X & %08X\n", machine().describe_context(), a, mem_mask);
+	if (m_vaudit_on)
+		vaudit("read, unmapped (answers 0)", a, m_maincpu->pc());
 	return 0;
 }
 
@@ -519,10 +530,15 @@ void nexus3d_state::bus_w(offs_t a, uint32_t data, uint32_t mem_mask)
 		COMBINE_DATA(&m_color_key);
 		return;
 	case 0xc0000800:   // the interrupt acknowledge, also written to 0x810
+		return;
 	case 0xc0000910:   // "ROP" data and register, nothing done with them
 	case 0xc000091c:
+		if (m_vaudit_on)
+			vaudit("write, ignored (ROP)", a, data);
 		return;
 	}
+	if (m_vaudit_on)
+		vaudit("write, unmapped", a, data);
 	if (machine().allow_logging() && !machine().side_effects_disabled())
 		m_maincpu->logerror("%s: unmapped program memory write to %08X = %08X & %08X\n", machine().describe_context(), a, data, mem_mask);
 }
@@ -721,9 +737,45 @@ void nexus3d_state::draw_target_w(offs_t offset, uint32_t data, uint32_t mem_mas
 		m_draw_pitch = data;
 }
 
+void nexus3d_state::vaudit(std::string_view what, uint32_t where, uint32_t value)
+{
+	vaudit_entry &e = m_vaudit[{ what, where }];
+	if (e.count++ == 0)
+		e.first = m_screen->frame_number();
+	if (std::find(e.values.begin(), e.values.end(), value) == e.values.end())
+	{
+		if (e.values.size() < 8)
+			e.values.push_back(value);
+		else
+			e.more = true;
+	}
+}
+
+void nexus3d_state::vaudit_dump()
+{
+	std::fprintf(stderr, "[n3d-vaudit] %zu entries: what, where, count, first frame, values\n", m_vaudit.size());
+	for (auto const &[key, e] : m_vaudit)
+	{
+		std::fprintf(stderr, "[n3d-vaudit] %-44.*s %08x n=%-9llu first=%-6llu", int(key.first.size()), key.first.data(), key.second,
+				(unsigned long long)e.count, (unsigned long long)e.first);
+		for (uint32_t v : e.values)
+			std::fprintf(stderr, " %08x", v);
+		std::fprintf(stderr, "%s\n", e.more ? " ..." : "");
+	}
+}
+
 void nexus3d_state::vrender_w(offs_t offset, uint32_t data, uint32_t mem_mask)
 {
 	COMBINE_DATA(&m_vregs[offset]);
+	if (m_vaudit_on)
+	{
+		// the registers the emulation reads, see the VRENDER notes
+		static constexpr uint32_t used[] = { 0x20, 0x28, 0x30, 0x38, 0x40, 0x48, 0x50, 0x54, 0x70, 0x78, 0x84, 0xa0, 0xa4, 0xa8, 0xb0 };
+		if (std::find(std::begin(used), std::end(used), offset * 4) == std::end(used))
+			vaudit("vrender register, not used", offset * 4, m_vregs[offset]);
+		else if (offset == 0x20 / 4 && (data & 0x1f) != 0x0b && (data & 0x1f) != 0x13)
+			vaudit("vrender 0x20 command, no action", data & 0x1f, data);
+	}
 	if (offset == 0xb0 / 4)
 	{
 		// The draw target, page 0x38 or 0x39: the first or second frame buffer.
@@ -731,7 +783,11 @@ void nexus3d_state::vrender_w(offs_t offset, uint32_t data, uint32_t mem_mask)
 		if (page == 0x38 || page == 0x39)
 			m_draw_base = 0x02000000 + (page - 0x38) * 0x96000;
 		else
+		{
 			logerror("draw target page %03x\n", page);
+			if (m_vaudit_on)
+				vaudit("draw target not a frame buffer (ignored)", page, data);
+		}
 	}
 	else if (offset == 0x84 / 4)
 		draw_primitive();
@@ -743,6 +799,8 @@ void nexus3d_state::vrender_w(offs_t offset, uint32_t data, uint32_t mem_mask)
 		// at 0x38 at the coordinates of 0x48 (x/2, y/2, bit 9 of each in 25/26).
 		uint32_t const clut = m_vregs[0x48 / 4];
 		uint32_t const page = m_vregs[0x38 / 4] & 0x3ff;
+		if (m_vaudit_on)
+			vaudit("CLUT 0x48 (bit 17 set: 256 entries)", clut & ~0x0600ffffU, clut);
 		uint32_t const cx = ((clut & 0xff) << 1) | (BIT(clut, 25) << 9);
 		uint32_t const cy = (((clut >> 8) & 0xff) << 1) | (BIT(clut, 26) << 9);
 		for (int i = 0; i < 256; i++)
@@ -783,7 +841,13 @@ void nexus3d_state::fill_rect()
 					fb[idx] = colour;
 	}
 	else
+	{
 		logerror("fill_rect: page %03x (%d,%d)-(%d,%d) %08x, not the draw target\n", page, x0, y0, x1, y1, w0);
+		if (m_vaudit_on)
+			vaudit("fill outside the draw target (dropped)", page, w0);
+	}
+	if (m_vaudit_on && (w0 >> 26) != 0)
+		vaudit("fill 0xa0 bits 26+", w0 >> 26, w0);
 }
 
 void nexus3d_state::draw_primitive()
@@ -793,7 +857,11 @@ void nexus3d_state::draw_primitive()
 	uint32_t const vptr = m_vregs[0x78 / 4] & ~0xff;
 	int const count = (m_vregs[0x78 / 4] & 0xff) + 1;
 	if (count < 3 || vptr < 0x03000000 || vptr + count * 64 > 0x04000000)
+	{
+		if (m_vaudit_on)
+			vaudit("primitive dropped (count, vertex address)", count, vptr);
 		return;
+	}
 	float const *const fv = reinterpret_cast<float const *>(m_vtxram.target()) + (vptr - 0x03000000) / 4;
 
 	// N3D_PRIMLOG=<first frame>:<last frame>:<file>: every primitive, its state and vertices.
@@ -834,6 +902,41 @@ void nexus3d_state::draw_primitive()
 	}
 
 	prim_state const st = decode_prim_state();
+	if (m_vaudit_on)
+	{
+		// an inventory of the state words, and what the decoding leaves out
+		uint32_t const flags = m_vregs[0x28 / 4];
+		vaudit("prim 0x28 flags", flags, m_vregs[0x70 / 4]);
+		if (flags & ~0x9aU)
+			vaudit("prim 0x28 bits not decoded", flags & ~0x9aU, flags);
+		vaudit("prim 0x70 type", m_vregs[0x70 / 4], count);
+		if (st.blend)
+			vaudit("prim 0x30 blend factors (fs | fd << 5)", st.fs | st.fd << 5, flags);
+		if (st.textured)
+		{
+			vaudit("prim texture format (0x50 bits 18-20)", st.fmt, m_vregs[0x50 / 4]);
+			if (m_vregs[0x50 / 4] & ~0x061c0000U)
+				vaudit("prim 0x50 bits not decoded", m_vregs[0x50 / 4] & ~0x061c0000U, m_vregs[0x50 / 4]);
+			if (st.fmt != 2 && st.fmt != 4 && st.fmt != 0)
+				vaudit("prim texture format unknown", st.fmt, m_vregs[0x50 / 4]);
+		}
+		if (st.keyed && !st.textured)
+			vaudit("prim colour key on an untextured primitive", flags, st.key);
+		for (int n = 0; n < count; n++)
+		{
+			float const *const v = fv + 16 * n;
+			if (v[2] != 1.0f || v[3] != 1.0f)
+				vaudit("prim vertex z or w != 1 (ignored)", n, std::bit_cast<uint32_t>(v[2] != 1.0f ? v[2] : v[3]));
+			for (int i : { 4, 5, 6, 7, 14, 15 })
+				if (v[i] != 0.0f)
+					vaudit("prim vertex word not decoded, nonzero", i, std::bit_cast<uint32_t>(v[i]));
+			for (int i = 8; i < 12; i++)
+				if (v[i] < 0.0f || v[i] > 1.0f)
+					vaudit("prim vertex colour out of 0..1 (clamped)", i, std::bit_cast<uint32_t>(v[i]));
+			if (st.textured && (v[12] < 0.0f || v[13] < 0.0f || v[12] > float(st.w * (st.fmt == 0 ? 4 : st.fmt == 2 ? 2 : 1)) || v[13] > float(st.h)))
+				vaudit("prim u/v outside the texture (wrapped)", st.fmt, std::bit_cast<uint32_t>(v[12] < 0.0f || v[12] > float(st.w) ? v[12] : v[13]));
+		}
+	}
 
 	// 0x70 bits 16-23: 0x47 for sprites (corners TL, TR, BL, BR: a strip),
 	// 0x27 for the stage quads (BL, TL, TR, BR: a fan). Read here as bit 22
@@ -888,6 +991,22 @@ void nexus3d_state::hw_flush()
 			l.data.insert(l.data.end(), fb + first * 0x500, fb + (first + count) * 0x500);
 		});
 	}
+}
+
+// Hardware mode, after a state load: what was recorded belongs to the
+// abandoned timeline. The frame buffers of the state (the GPU's, read back
+// when it was saved) go to the GPU now, so that a screen the game drew once
+// and no longer redraws shows up.
+void nexus3d_state::hw_postload()
+{
+	g_n3d_hw.full_upload = true;
+	g_n3d_hw.list.clear();
+	g_n3d_hw.clut_row = -1;
+	std::fill(std::begin(m_hw_fbdirty), std::end(m_hw_fbdirty), ~uint64_t(0));
+	m_hw_fbany = true;
+	hw_flush();
+	g_n3d_hw.display_base = m_display_base;
+	g_n3d_hw.color_key = m_color_key;
 }
 
 // Hardware mode: draw_triangle's set-up, recorded for the GPU.
@@ -954,8 +1073,11 @@ void nexus3d_state::draw_triangle(float const *v0, float const *v1, float const 
 		st.blend ? raster_triangle<false, true>(v0, v1, v2, st) : raster_triangle<false, false>(v0, v1, v2, st);
 }
 
-// Pixel centres with s >= 0, t >= 0, s + t < 1 (P = v0 + s (v1 - v0) + t (v2 - v0)):
-// the edge two triangles of a quad share belongs to the second one.
+// The pixel centres inside the triangle, by edge functions: an edge two
+// triangles share is evaluated the same way for both (its ends in a fixed
+// order), and a centre right on it goes to one side only, the way the GPU
+// rasteriser does it. The attributes are affine in s and t
+// (P = v0 + s (v1 - v0) + t (v2 - v0)), computed as GlRenderer does.
 template <bool Textured, bool Blend>
 void nexus3d_state::raster_triangle(float const *v0, float const *v1, float const *v2, prim_state const &st)
 {
@@ -974,6 +1096,26 @@ void nexus3d_state::raster_triangle(float const *v0, float const *v1, float cons
 	uint32_t const fboff = (m_draw_base - 0x02000000) & 0xffffff;
 	uint16_t *const fb = reinterpret_cast<uint16_t *>(m_fbram.target());
 	uint32_t const fbwords = m_fbram.bytes() / 2;
+
+	struct edge { float ax, ay, dx, dy, sign; bool on; };
+	edge e[3];
+	for (int i = 0; i < 3; i++)
+	{
+		float const *p = i == 0 ? v0 : i == 1 ? v1 : v2;
+		float const *q = i == 0 ? v1 : i == 1 ? v2 : v0;
+		float const *c = i == 0 ? v2 : i == 1 ? v0 : v1;
+		if (p[0] > q[0] || (p[0] == q[0] && p[1] > q[1]))
+			std::swap(p, q);
+		edge &ed = e[i];
+		ed.ax = p[0]; ed.ay = p[1]; ed.dx = q[0] - p[0]; ed.dy = q[1] - p[1];
+		float const ec = ed.dx * (c[1] - ed.ay) - ed.dy * (c[0] - ed.ax);
+		if (ec == 0.0f)
+			return;
+		ed.sign = ec > 0.0f ? 1.0f : -1.0f;
+		// a centre on the edge belongs to the triangle on its right (screen x), or below it when level
+		float const nx = -ed.dy * ed.sign, ny = ed.dx * ed.sign;
+		ed.on = nx > 0.0f || (nx == 0.0f && ny > 0.0f);
+	}
 
 	// s and t, and every attribute (a r g b u v at 8..13), are affine in x and y.
 	// Alpha is only read by blending, u and v by texturing.
@@ -1026,11 +1168,20 @@ void nexus3d_state::raster_triangle(float const *v0, float const *v1, float cons
 			continue;
 		int const xa = int(lo), xb = int(hi);
 		uint32_t const row = (fboff + y * m_draw_pitch) / 2;
-		float s = s0 + xa * dsdx, t = t0 + xa * dtdx;
-		for (int x = xa; x <= xb; x++, s += dsdx, t += dtdx)
+		float const pyc = y + 0.5f;
+		float const er[3] = { e[0].dx * (pyc - e[0].ay), e[1].dx * (pyc - e[1].ay), e[2].dx * (pyc - e[2].ay) };
+		for (int x = xa; x <= xb; x++)
 		{
-			if (s < 0.0f || t < 0.0f || s + t >= 1.0f)
+			float const pxc = x + 0.5f;
+			bool inside = true;
+			for (int i = 0; i < 3 && inside; i++)
+			{
+				float const ev = (er[i] - e[i].dy * (pxc - e[i].ax)) * e[i].sign;
+				inside = ev > 0.0f || (ev == 0.0f && e[i].on);
+			}
+			if (!inside)
 				continue;
+			float const s = s0 + x * dsdx, t = t0 + x * dtdx;
 			float att[6];
 			int mr = fr, mg = fg, mb = fbl;
 			if (flat)
@@ -1106,7 +1257,13 @@ void nexus3d_state::machine_start()
 	// Texture RAM: pages of 1024x1024 RGB565 texels, tiled (see texel()).
 	bus.add_memory(0x60000000, 0x67ffffff, m_texram.target(), true);
 
+	if (std::getenv("N3D_VAUDIT"))
+	{
+		m_vaudit_on = true;
+		machine().add_notifier(MACHINE_NOTIFY_EXIT, machine_notify_delegate(&nexus3d_state::vaudit_dump, this));
+	}
 	g_n3d_hw.texram = reinterpret_cast<uint16_t const *>(m_texram.target());
+	g_n3d_hw.fbram = reinterpret_cast<uint16_t *>(m_fbram.target());
 	if (g_n3d_hw.enabled)
 	{
 		// What the CPU writes (the bus and the recompiler report it) marks
@@ -1127,7 +1284,7 @@ void nexus3d_state::machine_start()
 						st.m_hw_fbdirty[row / 64] |= uint64_t(1) << (row % 64);
 					st.m_hw_fbany = true;
 				}, this);
-		machine().save().register_postload(save_prepost_delegate([] { g_n3d_hw.full_upload = true; }, "hw_full_upload"));
+		machine().save().register_postload(save_prepost_delegate(FUNC(nexus3d_state::hw_postload), this));
 	}
 	save_item(NAME(m_display_base));
 	save_item(NAME(m_draw_base));

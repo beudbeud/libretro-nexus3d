@@ -153,7 +153,18 @@ static void Video(const void* data, unsigned width, unsigned height, size_t pitc
     gPitch = (size_t)width * 4;
     return;
   }
-  gPixels = (const uint32_t*)data;
+  // A copy, as a frontend makes: the core draws its next frame into the same
+  // buffer as soon as retro_run returns.
+  static uint32_t* copy;
+  static size_t copySize;
+  if (copySize < height * pitch)
+  {
+    free(copy);
+    copySize = height * pitch;
+    copy = malloc(copySize);
+  }
+  memcpy(copy, data, height * pitch);
+  gPixels = copy;
   gWidth = width;
   gHeight = height;
   gPitch = pitch;
@@ -186,17 +197,41 @@ static void InputPoll(void) {}
 static unsigned gFrame;
 static int16_t InputState(unsigned port, unsigned device, unsigned index, unsigned id)
 {
-  const char* p = getenv("N3D_PRESS");
+  // parsed once: long scripts would otherwise cost a scan per button per frame
+  static unsigned (*presses)[4];
+  static size_t count;
+  static int parsed;
   (void)device; (void)index;
-  while (p != NULL && *p != 0)
+  if (!parsed)
   {
-    unsigned f, pt, i, len;
-    if (sscanf(p, "%u:%u:%u:%u", &f, &pt, &i, &len) == 4 && pt == port && i == id && gFrame >= f && gFrame < f + len)
-      return 1;
-    p = strchr(p, ',');
-    if (p != NULL)
-      p++;
+    parsed = 1;
+    const char* p = getenv("N3D_PRESS");
+    for (size_t pass = 0; pass < 2; pass++)
+    {
+      size_t n = 0;
+      for (const char* q = p; q != NULL && *q != 0;)
+      {
+        unsigned f, pt, i, len;
+        if (sscanf(q, "%u:%u:%u:%u", &f, &pt, &i, &len) == 4)
+        {
+          if (pass == 1)
+          {
+            presses[n][0] = f; presses[n][1] = pt; presses[n][2] = i; presses[n][3] = len;
+          }
+          n++;
+        }
+        q = strchr(q, ',');
+        if (q != NULL)
+          q++;
+      }
+      if (pass == 0)
+        presses = malloc((n + 1) * sizeof(*presses));
+      count = n;
+    }
   }
+  for (size_t n = 0; n < count; n++)
+    if (presses[n][1] == port && presses[n][2] == id && gFrame >= presses[n][0] && gFrame < presses[n][0] + presses[n][3])
+      return 1;
   return 0;
 }
 
@@ -323,6 +358,7 @@ int main(int argc, char** argv)
   // N3D_SAVE_AT=<frame>, N3D_LOAD_AT=<frame>: a state saved after one frame, loaded after the other
   unsigned const saveAt = getenv("N3D_SAVE_AT") ? (unsigned)atoi(getenv("N3D_SAVE_AT")) : 0;
   unsigned const loadAt = getenv("N3D_LOAD_AT") ? (unsigned)atoi(getenv("N3D_LOAD_AT")) : 0;
+  FILE* const frameLog = getenv("N3D_FRAMELOG") ? fopen(getenv("N3D_FRAMELOG"), "w") : NULL;
   void* state = NULL;
   size_t stateSize = 0;
   struct timespec t0;
@@ -331,8 +367,15 @@ int main(int argc, char** argv)
   {
     gFrame = frame;
     bool const shotDue = shotDir != NULL && (InList(shotList, frame) || (shotList == NULL && frame == frames));
-    gReadbackDue = shotDue || (!readbackShotsOnly && frame % 60 == 0);
+    gReadbackDue = shotDue || (!readbackShotsOnly && (frame % 60 == 0 || frameLog != NULL));
+    struct timespec r0, r1;
+    clock_gettime(CLOCK_MONOTONIC, &r0);
     p_retro_run();
+    clock_gettime(CLOCK_MONOTONIC, &r1);
+    // N3D_FRAMELOG=<file>: "frame ms hash" every frame (the hash of the last frame read back)
+    if (frameLog != NULL)
+      fprintf(frameLog, "%u %.3f %016llx\n", frame, (double)(r1.tv_sec - r0.tv_sec) * 1e3 + (double)(r1.tv_nsec - r0.tv_nsec) * 1e-6,
+              (unsigned long long)FrameHash());
     if (frame == saveAt)
     {
       stateSize = p_retro_serialize_size();

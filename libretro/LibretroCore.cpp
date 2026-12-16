@@ -298,8 +298,23 @@ RETRO_API size_t retro_serialize_size(void)
 
 RETRO_API bool retro_serialize(void* data, size_t size)
 {
+  if (!gMachine)
+    return false;
+  // The picture lives on the GPU: what the machine drew since the last frame
+  // goes there, then both frame buffers into the frame buffer RAM, so that the
+  // state holds them (the CPU never reads them, and a state loaded in either
+  // renderer shows them).
+  if (gHwActive && gHwContextUp && gGlRenderer.Ready() && gMachine->Osd().AcquireParked())
+  {
+    g_n3d_hw.take(gHwList);
+    if (g_n3d_hw.full_upload.exchange(false))
+      gGlRenderer.UploadTexram(g_n3d_hw.texram);
+    gGlRenderer.Draw(gHwList);
+    gHwList.clear();
+    gGlRenderer.ReadBack(g_n3d_hw.fbram);
+  }
   std::vector<uint8_t> state;
-  if (!gMachine || !gMachine->SaveState(state) || state.size() > size)
+  if (!gMachine->SaveState(state) || state.size() > size)
     return false;
   std::memcpy(data, state.data(), state.size());
   std::memset(static_cast<uint8_t*>(data) + state.size(), 0, size - state.size());

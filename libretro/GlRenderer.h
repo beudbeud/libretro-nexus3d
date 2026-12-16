@@ -29,6 +29,10 @@ class GlRenderer
     //! Replay a frame's list, then show the frame buffer at displayBase in fbo (640x480),
     //! colorKey (bit 16 on) as black.
     void Render(const n3d_hw_list& list, uint32_t displayBase, uint32_t colorKey, uintptr_t fbo);
+    //! Replay a list without showing anything (a save state wants what it drew).
+    void Draw(const n3d_hw_list& list);
+    //! The two frame buffers of 0x02000000 into fbram (RGB565, pitch 0x500).
+    void ReadBack(uint16_t* fbram);
     [[nodiscard]] bool Ready() const { return mReady; }
 
   private:
@@ -92,6 +96,8 @@ class GlRenderer
       void (*DeleteFramebuffers)(GLsizei_, const GLuint_*);
       void (*FramebufferTexture2D)(GLenum_, GLenum_, GLenum_, GLuint_, GLint_);
       GLenum_ (*CheckFramebufferStatus)(GLenum_);
+      void (*ReadPixels)(GLint_, GLint_, GLsizei_, GLsizei_, GLenum_, GLenum_, void*);
+      void (*GetIntegerv)(GLenum_, GLint_*);
     };
     struct Target { GLuint_ tex = 0, fbo = 0; };
 

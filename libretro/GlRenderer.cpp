@@ -19,6 +19,7 @@ namespace
   constexpr unsigned GL_SCISSOR_TEST_ = 0x0C11;
   constexpr unsigned GL_BLEND_ = 0x0BE2;
   constexpr unsigned GL_CULL_FACE_ = 0x0B44;
+  constexpr unsigned GL_DITHER_ = 0x0BD0;
   constexpr unsigned GL_FUNC_ADD_ = 0x8006;
   constexpr unsigned GL_ZERO_ = 0;
   constexpr unsigned GL_ONE_ = 1;
@@ -51,6 +52,9 @@ namespace
   constexpr unsigned GL_FRAMEBUFFER_ = 0x8D40;
   constexpr unsigned GL_COLOR_ATTACHMENT0_ = 0x8CE0;
   constexpr unsigned GL_FRAMEBUFFER_COMPLETE_ = 0x8CD5;
+  constexpr unsigned GL_FRAMEBUFFER_BINDING_ = 0x8CA6;
+  constexpr unsigned GL_RGBA_ = 0x1908;
+  constexpr unsigned GL_UNSIGNED_BYTE_ = 0x1401;
   constexpr unsigned GL_SYNC_GPU_COMMANDS_COMPLETE_ = 0x9117;
   constexpr unsigned GL_SYNC_FLUSH_COMMANDS_BIT_ = 0x1;
 
@@ -226,6 +230,8 @@ bool GlRenderer::LoadEntrypoints(N3DGlGetProc getProc)
     { (void**)&mGl.DeleteFramebuffers, "glDeleteFramebuffers" },
     { (void**)&mGl.FramebufferTexture2D, "glFramebufferTexture2D" },
     { (void**)&mGl.CheckFramebufferStatus, "glCheckFramebufferStatus" },
+    { (void**)&mGl.ReadPixels, "glReadPixels" },
+    { (void**)&mGl.GetIntegerv, "glGetIntegerv" },
   };
   for (const Entry& e : entries)
   {
@@ -470,7 +476,7 @@ bool GlRenderer::SetBlend(uint32_t mode)
   return false;
 }
 
-void GlRenderer::Render(const n3d_hw_list& list, uint32_t displayBase, uint32_t colorKey, uintptr_t fbo)
+void GlRenderer::Draw(const n3d_hw_list& list)
 {
   if (!mReady)
     return;
@@ -479,6 +485,7 @@ void GlRenderer::Render(const n3d_hw_list& list, uint32_t displayBase, uint32_t 
   mGl.Disable(GL_SCISSOR_TEST_);
   mGl.Disable(GL_BLEND_);
   mGl.Disable(GL_CULL_FACE_);
+  mGl.Disable(GL_DITHER_);   // on by default: it may round the RGB565 targets either way
   mGl.ColorMask(1, 1, 1, 1);
   mGl.PixelStorei(GL_UNPACK_ROW_LENGTH_, 0);
   mGl.PixelStorei(GL_UNPACK_ALIGNMENT_, 2);
@@ -594,7 +601,38 @@ void GlRenderer::Render(const n3d_hw_list& list, uint32_t displayBase, uint32_t 
   }
   mGl.Disable(GL_BLEND_);
   mGl.PixelStorei(GL_UNPACK_ALIGNMENT_, 4);
+}
 
+void GlRenderer::ReadBack(uint16_t* fbram)
+{
+  if (!mReady || fbram == nullptr)
+    return;
+  GLint_ previous = 0;
+  mGl.GetIntegerv(GL_FRAMEBUFFER_BINDING_, &previous);
+  // RGBA8: the one read format GLES guarantees. 5 and 6 bits survive the round trip.
+  std::vector<uint8_t> rgba((size_t)kWidth * kHeight * 4);
+  for (uint32_t i = 0; i < 2; i++)
+  {
+    const Target* t = TargetAt(kFbBase + i * kFbSize);
+    if (t == nullptr)
+      continue;
+    mGl.BindFramebuffer(GL_FRAMEBUFFER_, t->fbo);
+    mGl.ReadPixels(0, 0, kWidth, kHeight, GL_RGBA_, GL_UNSIGNED_BYTE_, rgba.data());
+    uint16_t* const out = fbram + i * kFbSize / 2;
+    for (size_t p = 0; p < (size_t)kWidth * kHeight; p++)
+    {
+      const uint8_t* c = &rgba[p * 4];
+      out[p] = (uint16_t)((c[0] * 31 + 127) / 255 << 11 | (c[1] * 63 + 127) / 255 << 5 | (c[2] * 31 + 127) / 255);
+    }
+  }
+  mGl.BindFramebuffer(GL_FRAMEBUFFER_, (GLuint_)previous);
+}
+
+void GlRenderer::Render(const n3d_hw_list& list, uint32_t displayBase, uint32_t colorKey, uintptr_t fbo)
+{
+  if (!mReady)
+    return;
+  Draw(list);
   uint32_t const off = (displayBase - kFbBase) & 0xffffff, first = kFbBase + off / kFbSize * kFbSize;
   const Target* shown = TargetAt(first);
   const Target* next = TargetAt(first + kFbSize);
