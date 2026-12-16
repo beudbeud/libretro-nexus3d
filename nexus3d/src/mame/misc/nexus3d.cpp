@@ -30,6 +30,7 @@
 #include "emupal.h"
 #include "screen.h"
 #include "debugger.h"
+#include "n3dhw.h"
 
 #include <atomic>
 #include <cstdio>
@@ -41,6 +42,8 @@
 // of the system byte at 0x8d000000 (coin 1/2, start 1/2, test, service), laid
 // out as the game's input test reads them. Active high here, low on the bus.
 std::atomic<uint32_t> g_n3d_joy[2];
+
+n3d_hw_state g_n3d_hw;
 
 //#include "machine/i2cmem.h"
 
@@ -85,10 +88,30 @@ private:
 	void draw_target_w(offs_t offset, uint32_t data, uint32_t mem_mask = ~0);
 	void draw_primitive();
 	void fill_rect();
-	void draw_triangle(float const *v0, float const *v1, float const *v2, bool textured, bool keyed, bool blend, uint32_t page, uint16_t key);
+	// The state of one primitive, decoded once from the registers.
+	struct prim_state
+	{
+		bool textured, keyed, blend;
+		uint16_t key;
+		uint32_t page;
+		uint32_t ox, oy, w, h, fmt;   // texture inside the page, in words (see texel)
+		uint32_t fs, fd;              // blend factors (0x30)
+	};
+	prim_state decode_prim_state() const;
+	void draw_triangle(float const *v0, float const *v1, float const *v2, prim_state const &st);
+	template <bool Textured, bool Blend> void raster_triangle(float const *v0, float const *v1, float const *v2, prim_state const &st);
 	uint16_t m_clut[256]{};                // palette latched by command 0x13
-	uint16_t texel(uint32_t page, int u, int v) const;
-	uint16_t texword(uint32_t page, uint32_t x, uint32_t y) const;
+
+	// Hardware mode (see n3dhw.h): what the CPU wrote to the texture RAM (2 KB
+	// tiles) and to the two frame buffers (rows) since the last snapshot.
+	std::vector<uint64_t> m_hw_texdirty;
+	uint64_t m_hw_fbdirty[(0x12c000 / 0x500 + 63) / 64]{};
+	bool m_hw_texany = false, m_hw_fbany = false;
+	memory_passthrough_handler m_hw_textap, m_hw_fbtap;
+	void hw_flush();
+	void hw_triangle(float const *v0, float const *v1, float const *v2, prim_state const &st, bool first);
+	[[gnu::always_inline]] inline uint16_t texel(prim_state const &st, int u, int v) const;
+	[[gnu::always_inline]] inline uint16_t texword(uint32_t page, uint32_t x, uint32_t y) const;
 	required_device<samsung_k9f2g08u0m_device> m_nand;
 	required_device<screen_device> m_screen;
 	required_device<palette_device> m_palette;
@@ -179,6 +202,12 @@ void nexus3d_state::video_start()
 
 uint32_t nexus3d_state::screen_update(screen_device &screen, bitmap_ind16 &bitmap, const rectangle &cliprect)
 {
+	if (g_n3d_hw.enabled)
+	{
+		hw_flush();
+		g_n3d_hw.display_base = m_display_base;
+		return 0;
+	}
 	uint16_t const *const fbram = reinterpret_cast<uint16_t *>(m_fbram.target());
 	int const width = 640;
 
@@ -509,6 +538,10 @@ INPUT_PORTS_END
 // - IRQ 10 is a periodic timer tick (0xa2d6c, coin debouncer at 0x850 every
 //   second tick); IRQ 1 is the vblank. The handler serves the source read at
 //   0xc0000814 and acks it, so that must name a pending source.
+// - The CPU never reads the frame buffers back (watched over boot, attract,
+//   menus and a fight): it clears them and prints the boot messages in them,
+//   shown from 0x00000008 (4 pixels into the first buffer). Nothing is drawn
+//   into a texture page either. Hardware mode (n3dhw.h) relies on both.
 // TODO: real 3D (the matrix at 0xe0000300), z, the other state words.
 
 uint16_t nexus3d_state::texword(uint32_t page, uint32_t x, uint32_t y) const
@@ -522,31 +555,51 @@ uint16_t nexus3d_state::texword(uint32_t page, uint32_t x, uint32_t y) const
 	return reinterpret_cast<uint16_t const *>(m_texram.target())[addr >> 1];
 }
 
-// One texel of the current texture: 0xe0000050/54 place it in the page (origin
-// and size in words, see the VRENDER notes), u/v are texels from that origin.
-uint16_t nexus3d_state::texel(uint32_t page, int u, int v) const
+// A primitive's state: flags (0x28), page (0x38), key (0x40), blend factors
+// (0x30) and the texture descriptor of 0x50/54 (origin and size in the page,
+// in words, and the format; see the VRENDER notes).
+nexus3d_state::prim_state nexus3d_state::decode_prim_state() const
 {
+	prim_state st;
+	uint32_t const flags = m_vregs[0x28 / 4];
+	st.textured = flags & 0x02;
+	st.keyed = flags & 0x08;
+	st.blend = flags & 0x80;
+	st.page = m_vregs[0x38 / 4] & 0x3ff;
+	st.key = m_vregs[0x40 / 4] & 0xffff;
 	uint32_t const t0 = m_vregs[0x50 / 4], t1 = m_vregs[0x54 / 4];
-	uint32_t const ox = ((t1 & 0xff) << 1) | (BIT(t0, 25) << 9);
-	uint32_t const oy = (((t1 >> 8) & 0xff) << 1) | (BIT(t0, 26) << 9);
-	uint32_t const w = (((t1 >> 16) & 0xff) + 1) << 1;   // words
-	uint32_t const h = ((t1 >> 24) + 1) << 1;
-	uint32_t const y = oy + uint32_t(v) % h;
-	switch ((t0 >> 18) & 7)
+	st.ox = ((t1 & 0xff) << 1) | (BIT(t0, 25) << 9);
+	st.oy = (((t1 >> 8) & 0xff) << 1) | (BIT(t0, 26) << 9);
+	st.w = (((t1 >> 16) & 0xff) + 1) << 1;
+	st.h = ((t1 >> 24) + 1) << 1;
+	st.fmt = (t0 >> 18) & 7;
+	st.fs = m_vregs[0x30 / 4] & 0x1f;
+	st.fd = (m_vregs[0x30 / 4] >> 5) & 0x1f;
+	return st;
+}
+
+// x % m, the division only when x is out of range.
+static inline uint32_t wrap(uint32_t x, uint32_t m) { return x < m ? x : x % m; }
+
+// One texel of the current texture, u/v in texels from its origin.
+uint16_t nexus3d_state::texel(prim_state const &st, int u, int v) const
+{
+	uint32_t const y = st.oy + wrap(uint32_t(v), st.h);
+	switch (st.fmt)
 	{
 	case 0:   // 4bpp, four texels a word, low nibble first
 	{
-		uint32_t const uu = uint32_t(u) % (w * 4);
-		return m_clut[(texword(page, ox + (uu >> 2), y) >> ((uu & 3) * 4)) & 0xf];
+		uint32_t const uu = wrap(uint32_t(u), st.w * 4);
+		return m_clut[(texword(st.page, st.ox + (uu >> 2), y) >> ((uu & 3) * 4)) & 0xf];
 	}
 	case 2:   // 8bpp, two texels a word, low byte first
 	{
-		uint32_t const uu = uint32_t(u) % (w * 2);
-		uint16_t const pair = texword(page, ox + (uu >> 1), y);
+		uint32_t const uu = wrap(uint32_t(u), st.w * 2);
+		uint16_t const pair = texword(st.page, st.ox + (uu >> 1), y);
 		return m_clut[(uu & 1) ? (pair >> 8) : (pair & 0xff)];
 	}
 	default:  // direct RGB565 (format 4, stage backgrounds)
-		return texword(page, ox + uint32_t(u) % w, y);
+		return texword(st.page, st.ox + wrap(uint32_t(u), st.w), y);
 	}
 }
 
@@ -580,6 +633,7 @@ void nexus3d_state::vrender_w(offs_t offset, uint32_t data, uint32_t mem_mask)
 		uint32_t const cy = (((clut >> 8) & 0xff) << 1) | (BIT(clut, 26) << 9);
 		for (int i = 0; i < 256; i++)
 			m_clut[i] = texword(page, cx + (i & 7), cy + (i >> 3));
+		g_n3d_hw.clut_row = -1;
 	}
 }
 
@@ -593,7 +647,18 @@ void nexus3d_state::fill_rect()
 	uint32_t const page = (w0 >> 16) & 0x3ff;
 	uint16_t const colour = w0 & 0xffff;
 	int const x0 = w1 & 0x3ff, y0 = (w1 >> 16) & 0x3ff, x1 = w2 & 0x3ff, y1 = (w2 >> 16) & 0x3ff;
-	if (page == ((m_vregs[0xb0 / 4] >> 16) & 0x3ff))
+	if (page == ((m_vregs[0xb0 / 4] >> 16) & 0x3ff) && g_n3d_hw.enabled)
+	{
+		hw_flush();
+		n3d_hw_op op{};
+		op.type = n3d_hw_op::FILL;
+		op.target = m_draw_base;
+		op.data = colour;
+		op.x0 = x0; op.y0 = y0; op.x1 = std::min(x1, 639); op.y1 = std::min(y1, 479);
+		if (op.x0 <= op.x1 && op.y0 <= op.y1)
+			g_n3d_hw.list.ops.push_back(op);
+	}
+	else if (page == ((m_vregs[0xb0 / 4] >> 16) & 0x3ff))
 	{
 		uint16_t *const fb = reinterpret_cast<uint16_t *>(m_fbram.target());
 		uint32_t const fbwords = m_fbram.bytes() / 2;
@@ -654,27 +719,131 @@ void nexus3d_state::draw_primitive()
 		}
 	}
 
-	uint32_t const flags = m_vregs[0x28 / 4];
-	bool const textured = flags & 0x02;
-	bool const keyed = flags & 0x08;
-	bool const blend = flags & 0x80;
-	uint32_t const page = m_vregs[0x38 / 4] & 0x3ff;
-	uint16_t const key = m_vregs[0x40 / 4] & 0xffff;
+	prim_state const st = decode_prim_state();
 
 	// 0x70 bits 16-23: 0x47 for sprites (corners TL, TR, BL, BR: a strip),
 	// 0x27 for the stage quads (BL, TL, TR, BR: a fan). Read here as bit 22
 	// strip, otherwise fan; the field's real meaning is not known.
 	bool const strip = BIT(m_vregs[0x70 / 4], 22);
+	if (g_n3d_hw.enabled)
+		hw_flush();
 	for (int n = 0; n + 2 < count; n++)
 	{
 		float const *const a = strip ? fv + 16 * n : fv;
-		draw_triangle(a, fv + 16 * (n + 1), fv + 16 * (n + 2), textured, keyed, blend, page, key);
+		if (g_n3d_hw.enabled)
+			hw_triangle(a, fv + 16 * (n + 1), fv + 16 * (n + 2), st, n == 0);
+		else
+			draw_triangle(a, fv + 16 * (n + 1), fv + 16 * (n + 2), st);
 	}
+}
+
+// Hardware mode: snapshot what the CPU wrote since the last draw, so that the
+// GPU sees the texture and frame buffer words each draw saw.
+void nexus3d_state::hw_flush()
+{
+	n3d_hw_list &l = g_n3d_hw.list;
+	auto runs = [](uint64_t *bits, size_t words, auto &&emit) {
+		for (size_t w = 0; w < words; w++)
+			while (bits[w])
+			{
+				size_t const first = w * 64 + std::countr_zero(bits[w]);
+				size_t last = first;
+				while (last + 1 < words * 64 && BIT(bits[(last + 1) / 64], (last + 1) % 64))
+					last++;
+				for (size_t i = first; i <= last; i++)
+					bits[i / 64] &= ~(uint64_t(1) << (i % 64));
+				emit(uint32_t(first), uint32_t(last + 1 - first));
+			}
+	};
+	if (m_hw_texany)
+	{
+		m_hw_texany = false;
+		uint8_t const *const tex = reinterpret_cast<uint8_t const *>(m_texram.target());
+		runs(m_hw_texdirty.data(), m_hw_texdirty.size(), [&](uint32_t first, uint32_t count) {
+			l.ops.push_back({ n3d_hw_op::TEX, 0, first, count, uint32_t(l.data.size()) });
+			l.data.insert(l.data.end(), tex + first * 0x800, tex + (first + count) * 0x800);
+		});
+	}
+	if (m_hw_fbany)
+	{
+		m_hw_fbany = false;
+		uint8_t const *const fb = reinterpret_cast<uint8_t const *>(m_fbram.target());
+		runs(m_hw_fbdirty, std::size(m_hw_fbdirty), [&](uint32_t first, uint32_t count) {
+			count = std::min<uint32_t>(count, 0x12c000 / 0x500 - first);
+			l.ops.push_back({ n3d_hw_op::FB, 0x02000000 + first * 0x500, 0, count, uint32_t(l.data.size()) });
+			l.data.insert(l.data.end(), fb + first * 0x500, fb + (first + count) * 0x500);
+		});
+	}
+}
+
+// Hardware mode: draw_triangle's set-up, recorded for the GPU.
+void nexus3d_state::hw_triangle(float const *v0, float const *v1, float const *v2, prim_state const &st, bool first)
+{
+	float const ax = v1[0] - v0[0], ay = v1[1] - v0[1];
+	float const bx = v2[0] - v0[0], by = v2[1] - v0[1];
+	float const det = ax * by - ay * bx;
+	if (det == 0.0f || !std::isfinite(det))
+		return;
+	n3d_hw_list &l = g_n3d_hw.list;
+	if (st.textured && g_n3d_hw.clut_row < 0)
+	{
+		g_n3d_hw.clut_row = int(l.cluts.size() / 256);
+		l.cluts.insert(l.cluts.end(), std::begin(m_clut), std::end(m_clut));
+	}
+
+	n3d_hw_vertex v;
+	v.g0[0] = v0[0]; v.g0[1] = v0[1]; v.g0[2] = by / det; v.g0[3] = -bx / det;
+	v.g1[0] = -ay / det; v.g1[1] = ax / det; v.g1[2] = v0[12]; v.g1[3] = v0[13];
+	v.g2[0] = v1[12] - v0[12]; v.g2[1] = v1[13] - v0[13]; v.g2[2] = v2[12] - v0[12]; v.g2[3] = v2[13] - v0[13];
+	for (int i = 0; i < 4; i++)
+	{
+		v.c0[i] = v0[8 + i];
+		v.c1[i] = v1[8 + i] - v0[8 + i];
+		v.c2[i] = v2[8 + i] - v0[8 + i];
+	}
+	v.st[0] = (st.textured ? 1 : 0) | (st.keyed ? 2 : 0) | (st.fmt << 4) | ((st.page & 0x3f) << 8) | (uint32_t(st.key) << 16);
+	v.st[1] = st.ox | (st.oy << 16);
+	v.st[2] = st.w | (st.h << 16);
+	v.st[3] = st.textured ? uint32_t(g_n3d_hw.clut_row) : 0;
+
+	// A run of triangles sharing target and blending is one draw, but when the
+	// destination factor depends on the source (the GPU then reads what is
+	// under the primitive, see GlRenderer) a primitive may not overlap one
+	// drawn in the same draw: one draw a primitive.
+	uint32_t const blend = st.blend ? 0x400 | st.fs | (st.fd << 5) : 0;
+	bool const readsdst = st.blend && ((st.fd & 0xf) == 2 || (st.fd & 0xf) == 4);
+	n3d_hw_op *op = l.ops.empty() ? nullptr : &l.ops.back();
+	if (!op || op->type != n3d_hw_op::TRIS || op->target != m_draw_base || op->data != blend || (readsdst && first))
+	{
+		l.ops.push_back({ n3d_hw_op::TRIS, m_draw_base, uint32_t(l.verts.size()), 0, blend, 639, 479, 0, 0 });
+		op = &l.ops.back();
+	}
+	for (float const *p : { v0, v1, v2 })
+	{
+		v.x = p[0];
+		v.y = p[1];
+		l.verts.push_back(v);
+		// the bounding box, in whole pixels on screen
+		op->x0 = std::min<int>(op->x0, std::clamp(int(std::floor(p[0])), 0, 639));
+		op->y0 = std::min<int>(op->y0, std::clamp(int(std::floor(p[1])), 0, 479));
+		op->x1 = std::max<int>(op->x1, std::clamp(int(std::ceil(p[0])), 0, 639));
+		op->y1 = std::max<int>(op->y1, std::clamp(int(std::ceil(p[1])), 0, 479));
+	}
+	op->count += 3;
+}
+
+void nexus3d_state::draw_triangle(float const *v0, float const *v1, float const *v2, prim_state const &st)
+{
+	if (st.textured)
+		st.blend ? raster_triangle<true, true>(v0, v1, v2, st) : raster_triangle<true, false>(v0, v1, v2, st);
+	else
+		st.blend ? raster_triangle<false, true>(v0, v1, v2, st) : raster_triangle<false, false>(v0, v1, v2, st);
 }
 
 // Pixel centres with s >= 0, t >= 0, s + t < 1 (P = v0 + s (v1 - v0) + t (v2 - v0)):
 // the edge two triangles of a quad share belongs to the second one.
-void nexus3d_state::draw_triangle(float const *v0, float const *v1, float const *v2, bool textured, bool keyed, bool blend, uint32_t page, uint16_t key)
+template <bool Textured, bool Blend>
+void nexus3d_state::raster_triangle(float const *v0, float const *v1, float const *v2, prim_state const &st)
 {
 	float const ax = v1[0] - v0[0], ay = v1[1] - v0[1];
 	float const bx = v2[0] - v0[0], by = v2[1] - v0[1];
@@ -693,6 +862,8 @@ void nexus3d_state::draw_triangle(float const *v0, float const *v1, float const 
 	uint32_t const fbwords = m_fbram.bytes() / 2;
 
 	// s and t, and every attribute (a r g b u v at 8..13), are affine in x and y.
+	// Alpha is only read by blending, u and v by texturing.
+	constexpr int first = Blend ? 0 : 1, last = Textured ? 6 : 4;
 	float const dsdx = by / det, dsdy = -bx / det, dtdx = -ay / det, dtdy = ax / det;
 	float at0[6], atds[6], atdt[6];
 	for (int i = 0; i < 6; i++)
@@ -701,6 +872,26 @@ void nexus3d_state::draw_triangle(float const *v0, float const *v1, float const 
 		atds[i] = v1[8 + i] - v0[8 + i];
 		atdt[i] = v2[8 + i] - v0[8 + i];
 	}
+
+	// Gouraud colours that do not change over the triangle (most sprites):
+	// at0 + s * 0 + t * 0 is at0, converted once.
+	bool const flat = atds[1] == 0.0f && atds[2] == 0.0f && atds[3] == 0.0f && atdt[1] == 0.0f && atdt[2] == 0.0f && atdt[3] == 0.0f;
+	int const fr = int(std::clamp(at0[1], 0.0f, 1.0f) * 256), fg = int(std::clamp(at0[2], 0.0f, 1.0f) * 256), fbl = int(std::clamp(at0[3], 0.0f, 1.0f) * 256);
+
+	// Blend factors (0x30): bit 0 zero, bit 1 source colour, bit 2 source
+	// alpha, bit 3 destination alpha (none in RGB565: 1), bit 4 inverts.
+	// Scaled to 256 per channel.
+	auto factor = [](uint32_t code, int ia, int c, int cmax) {
+		int f;
+		switch (code & 0xf)
+		{
+		case 2: f = c * 256 / cmax; break;
+		case 4: f = ia; break;
+		case 8: f = 256; break;
+		default: f = 0; break;
+		}
+		return (code & 0x10) ? 256 - f : f;
+	};
 
 	for (int y = y0; y <= y1; y++)
 	{
@@ -720,23 +911,33 @@ void nexus3d_state::draw_triangle(float const *v0, float const *v1, float const 
 		if (lo > hi)
 			continue;
 		int const xa = int(lo), xb = int(hi);
+		uint32_t const row = (fboff + y * m_draw_pitch) / 2;
 		float s = s0 + xa * dsdx, t = t0 + xa * dtdx;
 		for (int x = xa; x <= xb; x++, s += dsdx, t += dtdx)
 		{
 			if (s < 0.0f || t < 0.0f || s + t >= 1.0f)
 				continue;
 			float att[6];
-			for (int i = 0; i < 6; i++)
-				att[i] = at0[i] + s * atds[i] + t * atdt[i];
-			int const ia = int(std::clamp(att[0], 0.0f, 1.0f) * 256);
-			int const mr = int(std::clamp(att[1], 0.0f, 1.0f) * 256);
-			int const mg = int(std::clamp(att[2], 0.0f, 1.0f) * 256);
-			int const mb = int(std::clamp(att[3], 0.0f, 1.0f) * 256);
-			int r, g, b;
-			if (textured)
+			int mr = fr, mg = fg, mb = fbl;
+			if (flat)
 			{
-				uint16_t const c = texel(page, int(att[4]), int(att[5]));
-				if (keyed && c == key)
+				for (int i = first; i < last; i++)
+					if (i == 0 || i >= 4)
+						att[i] = at0[i] + s * atds[i] + t * atdt[i];
+			}
+			else
+			{
+				for (int i = first; i < last; i++)
+					att[i] = at0[i] + s * atds[i] + t * atdt[i];
+				mr = int(std::clamp(att[1], 0.0f, 1.0f) * 256);
+				mg = int(std::clamp(att[2], 0.0f, 1.0f) * 256);
+				mb = int(std::clamp(att[3], 0.0f, 1.0f) * 256);
+			}
+			int r, g, b;
+			if constexpr (Textured)
+			{
+				uint16_t const c = texel(st, int(att[4]), int(att[5]));
+				if (st.keyed && c == st.key)
 					continue;
 				r = ((c >> 11) & 0x1f) * mr >> 8; g = ((c >> 5) & 0x3f) * mg >> 8; b = (c & 0x1f) * mb >> 8;
 			}
@@ -744,31 +945,17 @@ void nexus3d_state::draw_triangle(float const *v0, float const *v1, float const 
 			{
 				r = mr * 31 >> 8; g = mg * 63 >> 8; b = mb * 31 >> 8;
 			}
-			uint32_t const idx = (fboff + y * m_draw_pitch) / 2 + x;
+			uint32_t const idx = row + x;
 			if (idx >= fbwords)
 				continue;
-			if (blend)
+			if constexpr (Blend)
 			{
+				int const ia = int(std::clamp(att[0], 0.0f, 1.0f) * 256);
 				uint16_t const d = fb[idx];
 				int const dr = (d >> 11) & 0x1f, dg = (d >> 5) & 0x3f, db = d & 0x1f;
-				// Blend factors (0x30): bit 0 zero, bit 1 source colour, bit 2
-				// source alpha, bit 3 destination alpha (none in RGB565: 1),
-				// bit 4 inverts. Scaled to 256 per channel.
-				auto factor = [&](uint32_t code, int c, int cmax) {
-					int f;
-					switch (code & 0xf)
-					{
-					case 2: f = c * 256 / cmax; break;
-					case 4: f = ia; break;
-					case 8: f = 256; break;
-					default: f = 0; break;
-					}
-					return (code & 0x10) ? 256 - f : f;
-				};
-				uint32_t const fs = m_vregs[0x30 / 4] & 0x1f, fd = (m_vregs[0x30 / 4] >> 5) & 0x1f;
-				r = std::min(31, (r * factor(fs, r, 31) + dr * factor(fd, r, 31)) >> 8);
-				g = std::min(63, (g * factor(fs, g, 63) + dg * factor(fd, g, 63)) >> 8);
-				b = std::min(31, (b * factor(fs, b, 31) + db * factor(fd, b, 31)) >> 8);
+				r = std::min(31, (r * factor(st.fs, ia, r, 31) + dr * factor(st.fd, ia, r, 31)) >> 8);
+				g = std::min(63, (g * factor(st.fs, ia, g, 63) + dg * factor(st.fd, ia, g, 63)) >> 8);
+				b = std::min(31, (b * factor(st.fs, ia, b, 31) + db * factor(st.fd, ia, b, 31)) >> 8);
 			}
 			fb[idx] = (r << 11) | (g << 5) | b;
 		}
@@ -787,6 +974,29 @@ void nexus3d_state::machine_start()
 	{
 		timer_alloc(FUNC(nexus3d_state::pcprof_sample), this)->adjust(attotime::from_usec(2), 0, attotime::from_usec(2));
 		machine().add_notifier(MACHINE_NOTIFY_EXIT, machine_notify_delegate(&nexus3d_state::pcprof_dump, this));
+	}
+	g_n3d_hw.texram = reinterpret_cast<uint16_t const *>(m_texram.target());
+	if (g_n3d_hw.enabled)
+	{
+		// The CPU writes through these taps (they take the pages off the JIT's
+		// direct map) to mark what the next draw has to send to the GPU.
+		m_hw_texdirty.assign(m_texram.bytes() / 0x800 / 64, 0);
+		address_space &space = m_maincpu->space(AS_PROGRAM);
+		m_hw_textap = space.install_write_tap(0x60000000, 0x60000000 + m_texram.bytes() - 1, "hw_tex",
+				[this](offs_t offset, u32 &, u32) {
+					uint32_t const tile = (offset - 0x60000000) >> 11;
+					m_hw_texdirty[tile / 64] |= uint64_t(1) << (tile % 64);
+					m_hw_texany = true;
+				}, &m_hw_textap);
+		// The CPU clears the two frame buffers and prints the boot messages in
+		// them; it never reads them back (checked over attract, menus and a fight).
+		m_hw_fbtap = space.install_write_tap(0x02000000, 0x02000000 + 0x12c000 - 1, "hw_fb",
+				[this](offs_t offset, u32 &, u32) {
+					uint32_t const row = (offset - 0x02000000) / 0x500;
+					m_hw_fbdirty[row / 64] |= uint64_t(1) << (row % 64);
+					m_hw_fbany = true;
+				}, &m_hw_fbtap);
+		machine().save().register_postload(save_prepost_delegate([] { g_n3d_hw.full_upload = true; }, "hw_full_upload"));
 	}
 	save_item(NAME(m_i2c));
 	save_item(NAME(m_i2c_dev));
@@ -835,6 +1045,7 @@ void nexus3d_state::machine_reset()
 {
 	// the first part of the flash ROM automatically gets copied to RAM
 	memcpy(m_mainram, memregion("nand")->base(), 4 * 1024);
+	g_n3d_hw.full_upload = true;
 }
 
 void nexus3d_state::screen_vblank(int state)

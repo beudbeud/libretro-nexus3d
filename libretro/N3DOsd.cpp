@@ -8,6 +8,7 @@
 #include "screen.h"
 #include "sound.h"
 #include "cpu/arm7/arm7.h"
+#include "misc/n3dhw.h"
 
 #include <cstdlib>
 #include <cstring>
@@ -124,7 +125,8 @@ void N3DOsd::update(bool skipRedraw)
   }
   mTarget->set_bounds((int32_t)mWidth, (int32_t)mHeight);
 
-  if (!skipRedraw)
+  // Hardware rendering: the frontend draws the frame from the driver's list.
+  if (!skipRedraw && !g_n3d_hw.enabled)
   {
     render_primitive_list& primlist = mTarget->get_primitives();
     primlist.acquire_lock();

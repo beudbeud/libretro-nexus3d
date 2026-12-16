@@ -4,6 +4,7 @@ add_library(nexus3d_libretro SHARED
   ${CMAKE_CURRENT_SOURCE_DIR}/N3DMachine.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/N3DOsd.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/N3DGlue.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/GlRenderer.cpp
 )
 target_include_directories(nexus3d_libretro PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_options(nexus3d_libretro PRIVATE -fno-strict-aliasing -ffunction-sections -fdata-sections $<$<CONFIG:Release>:-O3>)

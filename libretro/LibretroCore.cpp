@@ -3,6 +3,7 @@
 
 #include <atomic>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <string>
@@ -10,6 +11,7 @@
 
 #include "libretro.h"
 #include "N3DMachine.h"
+#include "GlRenderer.h"
 
 extern std::atomic<uint32_t> g_n3d_joy[2];
 
@@ -24,6 +26,60 @@ static std::string gSaveDirectory;
 static std::vector<int16_t> gAudio;
 static uint32_t gAvWidth = 640, gAvHeight = 480;
 static double gAvFps = 60.0, gAvSampleRate = 48000.0;
+
+// VRENDER on the GPU (GlRenderer) or in software (the driver's rasteriser, the
+// reference), chosen when the content loads: option n3d_renderer, or
+// N3D_RENDERER=hardware|software, which wins. Software when the frontend gives
+// no GL 3.3 core / GLES 3.0 context.
+static struct retro_hw_render_callback gHwRender = {};
+static GlRenderer gGlRenderer;
+static bool gHwActive = false;      //!< SET_HW_RENDER accepted by the frontend
+static bool gHwContextUp = false;   //!< context_reset received, renderer ready
+static n3d_hw_list gHwList;         //!< the frame being drawn
+
+static void OnHwContextReset()
+{
+  bool const gles = gHwRender.context_type == RETRO_HW_CONTEXT_OPENGLES3;
+  gHwContextUp = gGlRenderer.Init((N3DGlGetProc)gHwRender.get_proc_address, gles);
+  if (!gHwContextUp)
+    std::fprintf(stderr, "[n3d-gl] GL initialisation failed, frames not presented\n");
+  g_n3d_hw.full_upload = true;   // a new context has none of the texture RAM
+}
+
+static void OnHwContextDestroy()
+{
+  gGlRenderer.Shutdown(true);
+  gHwContextUp = false;
+}
+
+static bool RequestHwContext()
+{
+  bool hw = true;
+  struct retro_variable var = { "n3d_renderer", nullptr };
+  if (gEnvironmentCb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value != nullptr)
+    hw = std::strcmp(var.value, "software") != 0;
+  if (const char* env = std::getenv("N3D_RENDERER"))
+    hw = std::strcmp(env, "software") != 0;
+  if (!hw)
+    return false;
+  std::memset(&gHwRender, 0, sizeof(gHwRender));
+  gHwRender.bottom_left_origin = false;   // row 0 = top, see GlRenderer.cpp
+  gHwRender.cache_context = true;
+  gHwRender.context_reset = OnHwContextReset;
+  gHwRender.context_destroy = OnHwContextDestroy;
+  gHwRender.context_type = RETRO_HW_CONTEXT_OPENGL_CORE;
+  gHwRender.version_major = 3;
+  gHwRender.version_minor = 3;
+  if (gEnvironmentCb(RETRO_ENVIRONMENT_SET_HW_RENDER, &gHwRender))
+    return true;
+  gHwRender.context_type = RETRO_HW_CONTEXT_OPENGLES3;
+  gHwRender.version_major = 3;
+  gHwRender.version_minor = 0;
+  if (gEnvironmentCb(RETRO_ENVIRONMENT_SET_HW_RENDER, &gHwRender))
+    return true;
+  std::fprintf(stderr, "[n3d-gl] no GL context available, falling back to software\n");
+  return false;
+}
 
 static std::string DirName(const std::string& path)
 {
@@ -40,7 +96,15 @@ static std::string SystemNameFromPath(const std::string& path)
   return dot == std::string::npos ? name : name.substr(0, dot);
 }
 
-RETRO_API void retro_set_environment(retro_environment_t cb) { gEnvironmentCb = cb; }
+RETRO_API void retro_set_environment(retro_environment_t cb)
+{
+  gEnvironmentCb = cb;
+  static const struct retro_variable kVars[] = {
+    { "n3d_renderer", "Video renderer (restart); hardware|software" },
+    { nullptr, nullptr },
+  };
+  cb(RETRO_ENVIRONMENT_SET_VARIABLES, (void*)kVars);
+}
 RETRO_API void retro_set_video_refresh(retro_video_refresh_t cb) { gVideoCb = cb; }
 RETRO_API void retro_set_audio_sample(retro_audio_sample_t) {}
 RETRO_API void retro_set_audio_sample_batch(retro_audio_sample_batch_t cb) { gAudioBatchCb = cb; }
@@ -114,6 +178,13 @@ RETRO_API bool retro_load_game(const struct retro_game_info* game)
   if (gEnvironmentCb != nullptr && !gEnvironmentCb(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &fmt))
     return false;
 
+  gHwActive = gEnvironmentCb != nullptr && RequestHwContext();
+  gHwContextUp = false;
+  g_n3d_hw.enabled = gHwActive;
+  g_n3d_hw.full_upload = true;
+  g_n3d_hw.take(gHwList);   // nothing left from an earlier game
+  gHwList.clear();
+
   std::string const path = game->path;
   std::string const romDir = DirName(path);
   gMachine = std::make_unique<N3DMachine>();
@@ -144,6 +215,8 @@ RETRO_API void retro_unload_game(void)
     gMachine->Stop();
     gMachine.reset();
   }
+  g_n3d_hw.enabled = false;
+  gHwList.clear();
 }
 
 RETRO_API void retro_run(void)
@@ -160,7 +233,16 @@ RETRO_API void retro_run(void)
   ReadInputs();
   uint32_t width = 0, height = 0, pitch = 0;
   const uint32_t* pixels = nullptr;
-  if (gVideoCb != nullptr)
+  uint32_t displayBase = 0;
+  if (gHwActive)
+  {
+    // Taken while parked: the list holds everything drawn up to this frame.
+    g_n3d_hw.take(gHwList);
+    displayBase = g_n3d_hw.display_base;
+    if (gHwContextUp && g_n3d_hw.full_upload.exchange(false))
+      gGlRenderer.UploadTexram(g_n3d_hw.texram);
+  }
+  else if (gVideoCb != nullptr)
   {
     if (osd.GetFrame(width, height, pixels, pitch))
       gVideoCb(pixels, width, height, pitch);
@@ -172,6 +254,18 @@ RETRO_API void retro_run(void)
     gAudioBatchCb(gAudio.data(), gAudio.size() / 2);
   gMachine->ApplyPending();
   osd.ReleaseFrame();
+
+  // The GPU draws this frame while the machine runs the next one.
+  if (gHwActive && gVideoCb != nullptr)
+  {
+    if (gHwContextUp && gGlRenderer.Ready())
+    {
+      gGlRenderer.Render(gHwList, displayBase, gHwRender.get_current_framebuffer());
+      gVideoCb(RETRO_HW_FRAME_BUFFER_VALID, gAvWidth, gAvHeight, 0);
+    }
+    else
+      gVideoCb(nullptr, gAvWidth, gAvHeight, 0);
+  }
 }
 
 RETRO_API void retro_reset(void)
