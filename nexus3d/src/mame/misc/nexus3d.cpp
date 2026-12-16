@@ -31,6 +31,7 @@
 #include "screen.h"
 #include "debugger.h"
 #include "n3dhw.h"
+#include "nexus3d_gm.h"
 
 #include <atomic>
 #include <cstdio>
@@ -66,7 +67,8 @@ public:
 		m_palette(*this, "palette"),
 		m_qs1000(*this, "qs1000"),
 		m_qs1000_rom(*this, "qs1000:cpu"),
-		m_qs1000b(*this, "qs1000b")
+		m_qs1000b(*this, "qs1000b"),
+		m_gm(*this, "gm")
 	{ }
 
 	void nexus3d(machine_config &config);
@@ -151,6 +153,10 @@ private:
 	uint8_t m_midi_txd = 1, m_midi_rxd = 1;
 	void qs1000_p3_w(uint8_t data);
 	uint8_t qs1000b_p3_r();
+
+	// Without those ROMs, the same MIDI bytes (taken from u46's SBUF) can
+	// play through a General MIDI SoundFont instead.
+	required_device<n3d_gmsynth_device> m_gm;
 
 //  uint32_t nexus3d_unk2_r();
 //  uint32_t nexus3d_unk3_r();
@@ -1141,10 +1147,15 @@ void nexus3d_state::machine_start()
 	save_item(NAME(m_snd_latch));
 	save_item(NAME(m_qs_p1));
 
-	// Without u107 and qs1001a the second chip stays off (no music).
+	// Without u107 and qs1001a the second chip stays off: no music, or the
+	// SoundFont synthesizer if one is given.
 	uint8_t *const midi = memregion("qs1000b:cpu")->base();
 	if (midi[0] == 0xff || memregion("qs1000b")->base()[0] == 0xff)
+	{
 		m_qs1000b->cpu().set_disable();
+		if (!g_n3d_gm_sf2.empty() && m_gm->load(g_n3d_gm_sf2.c_str()))
+			m_qs1000->cpu().set_tx_byte_hook([this] (uint8_t data) { m_gm->midi_byte(data, m_qs1000->cpu().local_time()); });
+	}
 	else
 	{
 		m_qs1000b->cpu().set_rxd_probe([this] (attotime &next)
@@ -1303,6 +1314,12 @@ void nexus3d_state::nexus3d(machine_config &config)
 	m_qs1000b->p3_in().set(FUNC(nexus3d_state::qs1000b_p3_r));
 	m_qs1000b->add_route(0, "speaker", 1.5, 0);
 	m_qs1000b->add_route(1, "speaker", 1.5, 1);
+
+	// 0.38: the music level of the emulated path over attract and a fight
+	// (TimGM6mb; other SoundFonts differ by a few dB)
+	N3D_GMSYNTH(config, m_gm);
+	m_gm->add_route(0, "speaker", 0.38, 0);
+	m_gm->add_route(1, "speaker", 0.38, 1);
 }
 
 

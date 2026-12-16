@@ -14,6 +14,7 @@
 #include "GlRenderer.h"
 
 extern std::atomic<uint32_t> g_n3d_joy[2];
+extern std::string g_n3d_gm_sf2;
 
 static retro_environment_t gEnvironmentCb = nullptr;
 static retro_input_state_t gInputStateCb = nullptr;
@@ -23,6 +24,7 @@ static retro_input_poll_t gInputPollCb = nullptr;
 
 static std::unique_ptr<N3DMachine> gMachine;
 static std::string gSaveDirectory;
+static std::string gSystemDirectory;
 static std::vector<int16_t> gAudio;
 static uint32_t gAvWidth = 640, gAvHeight = 480;
 static double gAvFps = 60.0, gAvSampleRate = 48000.0;
@@ -141,6 +143,9 @@ RETRO_API void retro_init(void)
   const char* dir = nullptr;
   if (gEnvironmentCb != nullptr && gEnvironmentCb(RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY, &dir) && dir != nullptr)
     gSaveDirectory = dir;
+  dir = nullptr;
+  if (gEnvironmentCb != nullptr && gEnvironmentCb(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY, &dir) && dir != nullptr)
+    gSystemDirectory = dir;
 }
 
 RETRO_API void retro_deinit(void) { gMachine.reset(); }
@@ -184,6 +189,13 @@ RETRO_API bool retro_load_game(const struct retro_game_info* game)
   g_n3d_hw.full_upload = true;
   g_n3d_hw.take(gHwList);   // nothing left from an earlier game
   gHwList.clear();
+
+  // General MIDI SoundFont for the music when its QS1000 ROMs are missing.
+  g_n3d_gm_sf2.clear();
+  if (const char* sf2 = std::getenv("N3D_SF2"))
+    g_n3d_gm_sf2 = sf2;
+  else if (!gSystemDirectory.empty())
+    g_n3d_gm_sf2 = gSystemDirectory + "/nexus3d/gm.sf2";
 
   std::string const path = game->path;
   std::string const romDir = DirName(path);

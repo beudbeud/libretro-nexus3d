@@ -1,0 +1,5 @@
+TinySoundFont (tsf.h only), MIT license (see LICENSE).
+Source: https://github.com/schellingb/TinySoundFont
+Commit: a3621a19c6504885cd9583e6e26c35bc954fc8ec (tsf.h v0.9, unmodified)
+Used by mame/misc/nexus3d_gm.cpp to play the music MIDI stream through a
+General MIDI SoundFont when the music QS1000 ROMs are missing.

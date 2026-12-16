@@ -50,6 +50,10 @@ public:
 	// to change). Lets the serial receiver skip its idle sampling.
 	void set_rxd_probe(std::function<int (attotime &next)> probe) { m_rxd_probe = std::move(probe); }
 
+	// Optional: called with each byte written to SBUF (serial transmit), at
+	// the CPU's local time. Does not change the UART's timing.
+	void set_tx_byte_hook(std::function<void (u8 data)> hook) { m_tx_byte_hook = std::move(hook); }
+
 protected:
 	enum {
 		AS_SFR = 4, // Internal SFR access space
@@ -355,6 +359,7 @@ protected:
 
 	const u8 *m_fast_t2con = nullptr; // i8052 family: the quiet-cycle fast path applies
 	std::function<int (attotime &)> m_rxd_probe;
+	std::function<void (u8)> m_tx_byte_hook;
 	int m_quiet = 0;                // cycles quiet_cycles() vouched for, 0 after any SFR write
 	bool m_rxq_valid = false;
 	int m_rxq_level = 0;

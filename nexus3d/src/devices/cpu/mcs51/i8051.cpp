@@ -323,6 +323,8 @@ void mcs51_cpu_device::sbuf_w(u8 data)
 	LOGMASKED(LOG_TX, "tx byte 0x%02x\n", m_sbuf);
 	m_uart.data_out = m_sbuf;
 	m_uart.txbit = SIO_START;
+	if (m_tx_byte_hook)
+		m_tx_byte_hook(data);
 }
 
 u8 mcs51_cpu_device::ie_r()
