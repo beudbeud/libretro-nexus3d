@@ -1109,6 +1109,8 @@ void arm7_sljit::map_fill(uint32_t vaddr, bool write)
 				return;
 		ppage = c.tlb_translate(e, v);
 	}
+	if (c.m_jit.sandbox && ppage >= kRamSize)   // the self-test sees nothing outside main RAM
+		return;
 	uint8_t *const host = static_cast<uint8_t *>(write ? c.m_program->get_write_ptr(ppage) : const_cast<void *>(c.m_program->get_read_ptr(ppage)));
 	if (!host)
 		return;
@@ -1267,6 +1269,8 @@ void arm7_sljit::dispatch()
 		}
 	}
 	m_stat_blocks++;
+	if (m_cpu.m_trace.step)   // N3D_ARMSTEP (with N3D_ARMJIT_NOCHAIN: every block)
+		std::fprintf(m_cpu.m_trace.step, "s %08x %d %08x %08x %08x %08x %08x\n", pc, m_cpu.m_icount, m_cpu.m_r[eCPSR], m_cpu.m_r[0], m_cpu.m_r[1], m_cpu.m_r[2], m_cpu.m_r[3]);
 	m_cpu.m_jit.last_slot = nullptr;
 	m_tramp(&m_cpu.m_r[0], m_map, r.fn);
 	// left through a chainable exit: point it at the block it leads to
@@ -2012,13 +2016,23 @@ void arm7_sljit::selftest(int count)
 		return h;
 	};
 	auto dump = [&] (const char *what) {
-		std::fprintf(stderr, "  %s pc %08x cpsr %08x icount %d irq %u pend %d%d%d%d%d%d%d\n   ", what, c.m_r[eR15], c.m_r[eCPSR], c.m_icount, c.m_drc_irq,
-				c.m_pendingIrq, c.m_pendingFiq, c.m_pendingAbtD, c.m_pendingAbtP, c.m_pendingUnd, c.m_pendingSwi, c.m_pending_interrupt);
+		std::fprintf(stderr, "  %s pc %08x cpsr %08x icount %d irq %u pend %d%d%d%d%d%d%d%d hash %016llx\n   ", what, c.m_r[eR15], c.m_r[eCPSR], c.m_icount, c.m_drc_irq,
+				c.m_pendingIrq, c.m_pendingFiq, c.m_pendingAbtD, c.m_pendingAbtP, c.m_pendingUnd, c.m_pendingSwi, c.m_pending_interrupt, c.m_pendingAddrExc, (unsigned long long)state_hash());
 		for (int i = 0; i < 37; i++)
 			std::fprintf(stderr, " %08x", c.m_r[i]);
 		std::fprintf(stderr, "\n");
 	};
-	auto interp = [&] () { do c.execute_one(); while (c.m_icount > 0); };
+	c.m_jit.sandbox = true;   // the devices left alone: both runs see the same (nothing) outside main RAM
+	bool steps = false;   // N3D_ARMJIT_SELFTEST_STEPS with _ONLY: every step of the reference run
+	auto interp = [&] () {
+		do
+		{
+			if (steps)
+				std::fprintf(stderr, "    %08x %08x cpsr %08x r0-12 %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x\n", c.m_r[eR15], read_phys(c.m_r[eR15] & ~3u), c.m_r[eCPSR],
+						c.m_r[0], c.m_r[1], c.m_r[2], c.m_r[3], c.m_r[4], c.m_r[5], c.m_r[6], c.m_r[7], c.m_r[8], c.m_r[9], c.m_r[10], c.m_r[11], c.m_r[12]);
+			c.execute_one();
+		} while (c.m_icount > 0);
+	};
 
 	static const uint32_t modes[7] = { 0x10, 0x11, 0x12, 0x13, 0x17, 0x1b, 0x1f };
 	const uint32_t code = 0x10000, code_size = 0x1000, data = 0x20000;
@@ -2078,7 +2092,7 @@ void arm7_sljit::selftest(int count)
 		return (cond << 28) | i;
 	};
 
-	int fails = 0, noise = 0;
+	int fails = 0;
 	uint64_t cycles = 0;
 	static const int only = std::getenv("N3D_ARMJIT_SELFTEST_ONLY") ? std::atoi(std::getenv("N3D_ARMJIT_SELFTEST_ONLY")) : -1;
 	std::vector<uint8_t> ram_init(win), ram_interp(win);
@@ -2112,22 +2126,10 @@ void arm7_sljit::selftest(int count)
 		if (std::getenv("N3D_ARMJIT_SELFTEST_VERBOSE"))
 			std::fprintf(stderr, "[arm7sljit] self-test %d\n", t);
 
-		if (only >= 0 && std::getenv("N3D_ARMJIT_SELFTEST_STEPS"))
-		{
-			// every step of the interpreter, the whole program (to find who wrote what)
-			load(s);
-			for (int k = 0; k < 6; k++)
-				for (c.m_icount = ic[k]; c.m_icount > 0; )
-				{
-					std::fprintf(stderr, "    %d %08x %08x cpsr %08x r0-7 %08x %08x %08x %08x %08x %08x %08x %08x\n", k, c.m_r[eR15], read_phys(c.m_r[eR15] & ~3u), c.m_r[eCPSR],
-							c.m_r[0], c.m_r[1], c.m_r[2], c.m_r[3], c.m_r[4], c.m_r[5], c.m_r[6], c.m_r[7]);
-					c.execute_one();
-				}
-			std::copy(ram_init.begin(), ram_init.end(), ram);
-		}
 		uint64_t ha[6];
 		State sa[6];
 		load(s);
+		steps = only >= 0 && std::getenv("N3D_ARMJIT_SELFTEST_STEPS");
 		for (int k = 0; k < 6; k++)
 		{
 			c.m_icount = ic[k];
@@ -2136,6 +2138,7 @@ void arm7_sljit::selftest(int count)
 			ha[k] = state_hash();
 			sa[k] = save();
 		}
+		steps = false;
 		std::copy(ram, ram + win, ram_interp.begin());
 
 		std::copy(ram_init.begin(), ram_init.end(), ram);
@@ -2182,16 +2185,6 @@ void arm7_sljit::selftest(int count)
 				digest(h, *reinterpret_cast<const uint64_t *>(ram + i));
 			return h;
 		};
-		// both replayed from the same start agree: what the first run of the interpreter left on
-		// the bus outside main RAM (not put back) made the difference, not the recompiler
-		if (bad >= 0 && bad < 6 && replay(false, bad, ic[bad]) == replay(true, bad, ic[bad]))
-		{
-			if (fails < 8)
-				std::fprintf(stderr, "  (the replays agree: the bus outside main RAM, not counted)\n");
-			noise++;
-			bad = -1;
-			continue;
-		}
 		if (bad >= 0 && fails < 4)
 		{
 			// the first budget where they part (bisected: the two seldom meet again)
@@ -2239,13 +2232,6 @@ void arm7_sljit::selftest(int count)
 		if (bad < 0 && std::memcmp(ram, ram_interp.data(), win) != 0)
 		{
 			bad = 6;
-			if (replay(false, 5, ic[5]) == replay(true, 5, ic[5]))
-			{
-				if (fails < 8)
-					std::fprintf(stderr, "[arm7sljit] self-test %d: memory differs, the replays agree: the bus outside main RAM, not counted\n", t);
-				noise++;
-				continue;
-			}
 			if (fails < 8)
 			{
 				std::fprintf(stderr, "[arm7sljit] self-test %d: memory differs\n", t);
@@ -2262,11 +2248,12 @@ void arm7_sljit::selftest(int count)
 		if (bad >= 0)
 			fails++;
 	}
-	std::fprintf(stderr, "[arm7sljit] self-test: %d programs, %d differ (%d more told apart by the bus outside main RAM only), %llu cycles each way\n", count, fails, noise, (unsigned long long)cycles);
+	std::fprintf(stderr, "[arm7sljit] self-test: %d programs, %d differ, %llu cycles each way\n", count, fails, (unsigned long long)cycles);
 
 	std::copy(ram0.begin(), ram0.end(), ram);
 	m_exact = exact0;
 	c.m_insn_prefetch_depth = depth0;
+	c.m_jit.sandbox = false;
 	load(st0);
 	flush();
 	map_clear();

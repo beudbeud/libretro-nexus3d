@@ -138,6 +138,7 @@ protected:
 		void *last_slot = nullptr;          // the chainable exit a block left through
 		uint8_t *codemap = nullptr;         // a byte per 256-byte granule of main RAM (physical 0-32 MB): compiled code there
 		uint8_t *mainram = nullptr;         // main RAM in the host (physical 0)
+		bool sandbox = false;               // the recompiler's self-test: data accesses outside main RAM dropped
 	} m_jit;
 
 	// nexus3d: the ARM920T's recompiler of its own (arm7sljit.cpp), the default;

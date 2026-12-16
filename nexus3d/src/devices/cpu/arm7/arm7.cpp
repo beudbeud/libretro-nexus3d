@@ -1923,7 +1923,14 @@ void arm7_cpu_device::jit_mmu_changed()
 
 void arm7_cpu_device::execute_run()
 {
-	if (m_jit_enabled)
+	m_trace.step = m_trace.active("N3D_ARMTRACE", tag()) ? m_trace.step_file() : nullptr;
+	if (m_trace.step && !m_jit_enabled)
+		while (m_icount > 0)
+		{
+			std::fprintf(m_trace.step, "s %08x %d %08x %08x %08x %08x %08x\n", m_r[eR15], m_icount, m_r[eCPSR], m_r[0], m_r[1], m_r[2], m_r[3]);
+			execute_one();
+		}
+	else if (m_jit_enabled)
 	{
 		if (!m_sljit)
 			m_sljit.reset(new arm7_sljit(*this));
@@ -1941,6 +1948,10 @@ void arm7_cpu_device::execute_run()
 		for (bool b : { m_pendingIrq, m_pendingFiq, m_pendingAbtD, m_pendingAddrExc, m_pendingAbtP, m_pendingUnd, m_pendingSwi, m_pending_interrupt })
 			m_trace.mix(b);
 		m_trace.mix(uint32_t(m_icount));
+		uint32_t w[38];
+		std::copy(std::begin(m_r), std::end(m_r), w);
+		w[37] = uint32_t(m_pendingIrq) | m_pendingFiq << 1 | m_pendingAbtD << 2 | m_pendingAddrExc << 3 | m_pendingAbtP << 4 | m_pendingUnd << 5 | m_pendingSwi << 6 | m_pending_interrupt << 7;
+		m_trace.dump(w, 38);
 		m_trace.end(m_r[eR15], machine().time().as_double(), m_icount, total_cycles());
 	}
 }
@@ -2870,7 +2881,12 @@ void arm7_cpu_device::arm7_cpu_write32(offs_t addr, uint32_t data)
 		}
 	}
 
-	if (m_jit.codemap && addr < 0x2000000 && m_jit.codemap[addr >> 8])    // nexus3d: compiled code written
+	if (addr >= 0x2000000)    // nexus3d: the recompiler's self-test leaves the devices alone
+	{
+		if (m_jit.sandbox)
+			return;
+	}
+	else if (m_jit.codemap && m_jit.codemap[addr >> 8])    // nexus3d: compiled code written
 		jit_code_written(addr);
 	addr &= ~3;
 	m_program->write_dword(addr, data);
@@ -2892,7 +2908,12 @@ void arm7_cpu_device::arm7_cpu_write16(offs_t addr, uint16_t data)
 		}
 	}
 
-	if (m_jit.codemap && addr < 0x2000000 && m_jit.codemap[addr >> 8])    // nexus3d: compiled code written
+	if (addr >= 0x2000000)    // nexus3d: the recompiler's self-test leaves the devices alone
+	{
+		if (m_jit.sandbox)
+			return;
+	}
+	else if (m_jit.codemap && m_jit.codemap[addr >> 8])    // nexus3d: compiled code written
 		jit_code_written(addr);
 	addr &= ~1;
 	m_program->write_word(addr, data);
@@ -2913,7 +2934,12 @@ void arm7_cpu_device::arm7_cpu_write8(offs_t addr, uint8_t data)
 		}
 	}
 
-	if (m_jit.codemap && addr < 0x2000000 && m_jit.codemap[addr >> 8])    // nexus3d: compiled code written
+	if (addr >= 0x2000000)    // nexus3d: the recompiler's self-test leaves the devices alone
+	{
+		if (m_jit.sandbox)
+			return;
+	}
+	else if (m_jit.codemap && m_jit.codemap[addr >> 8])    // nexus3d: compiled code written
 		jit_code_written(addr);
 	m_program->write_byte(addr, data);
 }
@@ -2934,6 +2960,9 @@ uint32_t arm7_cpu_device::arm7_cpu_read32(offs_t addr)
 			return 0;
 		}
 	}
+
+	if (m_jit.sandbox && addr >= 0x2000000)    // nexus3d: the recompiler's self-test
+		return 0;
 
 	if (addr & 3)
 	{
@@ -2964,6 +2993,9 @@ uint32_t arm7_cpu_device::arm7_cpu_read16(offs_t addr)
 		}
 	}
 
+	if (m_jit.sandbox && addr >= 0x2000000)    // nexus3d: the recompiler's self-test
+		return 0;
+
 	result = m_program->read_word(addr & ~1);
 
 	if (addr & 1)
@@ -2988,6 +3020,9 @@ uint8_t arm7_cpu_device::arm7_cpu_read8(offs_t addr)
 			return 0;
 		}
 	}
+
+	if (m_jit.sandbox && addr >= 0x2000000)    // nexus3d: the recompiler's self-test
+		return 0;
 
 	// Handle through normal 8 bit handler (for 32 bit cpu)
 	return m_program->read_byte(addr);

@@ -51,6 +51,24 @@ public:
 			m_hash *= 1099511628211ull;
 		}
 	}
+	// N3D_ARMTRACE_DUMP=<from>,<to>: the given words written in full for those slices
+	void dump(const uint32_t *w, int n)
+	{
+		static uint64_t from = 1, to = 0;
+		static bool init = false;
+		if (!init)
+		{
+			init = true;
+			if (const char *const d = std::getenv("N3D_ARMTRACE_DUMP"))
+				std::sscanf(d, "%llu,%llu", (unsigned long long *)&from, (unsigned long long *)&to);
+		}
+		if (m_slices + 1 < from || m_slices + 1 > to)
+			return;
+		std::fprintf(m_out, "d %llu", (unsigned long long)(m_slices + 1));
+		for (int i = 0; i < n; i++)
+			std::fprintf(m_out, " %08x", w[i]);
+		std::fprintf(m_out, "\n");
+	}
 	void end(uint32_t pc, double time, int icount, uint64_t total_cycles)
 	{
 		mix(total_cycles);
@@ -62,6 +80,14 @@ public:
 			std::fflush(m_out);
 		}
 	}
+
+	// N3D_ARMSTEP=<slice>: the trace file while that slice runs (each step written to it), else null
+	FILE *step_file()
+	{
+		static const uint64_t at = std::getenv("N3D_ARMSTEP") ? std::strtoull(std::getenv("N3D_ARMSTEP"), nullptr, 0) : 0;
+		return at && m_slices + 1 == at ? m_out : nullptr;
+	}
+	FILE *step = nullptr;
 
 private:
 	int m_enabled = -1;

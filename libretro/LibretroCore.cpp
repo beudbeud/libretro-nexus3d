@@ -152,10 +152,12 @@ RETRO_API void retro_run(void)
     return;
   if (gInputPollCb != nullptr)
     gInputPollCb();
-  ReadInputs();
   N3DOsd& osd = gMachine->Osd();
   if (!osd.WaitFrame())
     return;
+  // Inputs latched while the machine is parked at the frame gate: read any
+  // earlier and the emulation thread sees them at a point that depends on host speed.
+  ReadInputs();
   uint32_t width = 0, height = 0, pitch = 0;
   const uint32_t* pixels = nullptr;
   if (gVideoCb != nullptr)
