@@ -89,9 +89,10 @@ private:
 
 	// VRENDER 3D rasteriser (see vrender_w).
 	uint32_t m_vregs[0x100]{};
-	uint32_t m_draw_base = 0x02000000;     // 0xc0001c24: frame buffer the engine draws into
-	uint32_t m_draw_pitch = 0x500;         // 0xc0001c28: its pitch in bytes
-	uint32_t m_display_base = 0x02000000;  // the frame buffer finished last, shown on screen
+	uint32_t m_draw_base = 0x02000000;     // frame buffer the engine draws into (page in 0xb0)
+	uint32_t m_draw_pitch = 0x500;         // 0xc0001c28: pitch in bytes
+	uint32_t m_display_base = 0x02000000;  // 0xc0001c24: CRTC start address, shown on screen
+	uint32_t m_color_key = 0;              // 0xc0001c50: bit 16 on, the RGB565 colour shown as black
 	void vrender_w(offs_t offset, uint32_t data, uint32_t mem_mask = ~0);
 	void draw_target_w(offs_t offset, uint32_t data, uint32_t mem_mask = ~0);
 	void draw_primitive();
@@ -226,6 +227,7 @@ uint32_t nexus3d_state::screen_update(screen_device &screen, bitmap_ind16 &bitma
 	{
 		hw_flush();
 		g_n3d_hw.display_base = m_display_base;
+		g_n3d_hw.color_key = m_color_key;
 		return 0;
 	}
 	uint16_t const *const fbram = reinterpret_cast<uint16_t *>(m_fbram.target());
@@ -237,6 +239,9 @@ uint32_t nexus3d_state::screen_update(screen_device &screen, bitmap_ind16 &bitma
 	uint32_t const dx = cliprect.left();
 	for (int y = cliprect.top(); y <= cliprect.bottom(); y++)
 		std::copy_n(&visible[(y * width) + dx], width, &bitmap.pix(y, dx));
+	if (BIT(m_color_key, 16))
+		for (int y = cliprect.top(); y <= cliprect.bottom(); y++)
+			std::replace(&bitmap.pix(y, dx), &bitmap.pix(y, dx) + width, uint16_t(m_color_key), uint16_t(0));
 
 	return 0;
 }
@@ -504,6 +509,9 @@ void nexus3d_state::bus_w(offs_t a, uint32_t data, uint32_t mem_mask)
 	case 0xc0001c28:
 		draw_target_w((a - 0xc0001c24) >> 2, data, mem_mask);
 		return;
+	case 0xc0001c50:   // the game clears both frame buffers to this (0xf81f) between scenes
+		COMBINE_DATA(&m_color_key);
+		return;
 	case 0xc0000800:   // the interrupt acknowledge, also written to 0x810
 	case 0xc0000910:   // "ROP" data and register, nothing done with them
 	case 0xc000091c:
@@ -606,11 +614,17 @@ INPUT_PORTS_END
 //   used at 0x92a10): 0x54 = x/2 | y/2 << 8 | (width/2 - 1) << 16 |
 //   (height/2 - 1) << 24 of the texture inside the page, in words; 0x50 bits
 //   25/26 = bit 9 of x/y, bits 18-20 the format: 2 8bpp (sprites), 4 RGB565
-//   (stage backgrounds), 0 4bpp per the game's code (not seen). Vertex u/v
-//   count texels from that origin.
+//   (stage backgrounds), 0 4bpp (the dialogue font, high nibble of each
+//   byte first). Vertex u/v count texels from that origin.
 // - 0x60 c0000042 for textured, c0000050 for untextured primitives (colour
-//   source/combiner?). 0x98/0xb0 swap 0x0038e4e4/0x0039e4e4 with the draw
-//   target, 0xb8 = clip 01df027f (479, 639).
+//   source/combiner?). 0xb0 = the draw target, page 0x38 (0x02000000) or
+//   0x39 (0x02096000) in bits 16-25, 0x98 the other one; 0xb8 = clip
+//   01df027f (479, 639). The game's flip (0x18a4) then writes the buffer
+//   just drawn to 0xc0001c24, the display start address. While loading it
+//   stops flipping and draws its "please wait" screens into both buffers in
+//   turn, the one on show included.
+// - Display: 0xc0001c50 = 0x1f81f, a colour key (bit 16 on): the game
+//   clears both buffers to 0xf81f between scenes (0x1854), shown as black.
 // - 0x70..0x84 draw one primitive (0x8ef48, built at 0x8f17c): 0x78 points
 //   (low byte = vertex count - 1, 3 seen) at 16-float vertices x, y, z, w, ?,
 //   ?, ?, ?, a, r, g, b, u, v, ?, ? in RAM at 0x03000000-0x03ffffff (rings
@@ -677,10 +691,10 @@ uint16_t nexus3d_state::texel(prim_state const &st, int u, int v) const
 	uint32_t const y = st.oy + wrap(uint32_t(v), st.h);
 	switch (st.fmt)
 	{
-	case 0:   // 4bpp, four texels a word, low nibble first
+	case 0:   // 4bpp, four texels a word, high nibble of each byte first
 	{
 		uint32_t const uu = wrap(uint32_t(u), st.w * 4);
-		return m_clut[(texword(st.page, st.ox + (uu >> 2), y) >> ((uu & 3) * 4)) & 0xf];
+		return m_clut[(texword(st.page, st.ox + (uu >> 2), y) >> (((uu & 3) ^ 1) * 4)) & 0xf];
 	}
 	case 2:   // 8bpp, two texels a word, low byte first
 	{
@@ -696,12 +710,7 @@ uint16_t nexus3d_state::texel(prim_state const &st, int u, int v) const
 void nexus3d_state::draw_target_w(offs_t offset, uint32_t data, uint32_t mem_mask)
 {
 	if (offset == 0)
-	{
-		// A new target: the previous one holds a finished frame.
-		if (data != m_draw_base)
-			m_display_base = m_draw_base;
-		m_draw_base = data;
-	}
+		m_display_base = data;
 	else
 		m_draw_pitch = data;
 }
@@ -709,7 +718,16 @@ void nexus3d_state::draw_target_w(offs_t offset, uint32_t data, uint32_t mem_mas
 void nexus3d_state::vrender_w(offs_t offset, uint32_t data, uint32_t mem_mask)
 {
 	COMBINE_DATA(&m_vregs[offset]);
-	if (offset == 0x84 / 4)
+	if (offset == 0xb0 / 4)
+	{
+		// The draw target, page 0x38 or 0x39: the first or second frame buffer.
+		uint32_t const page = (m_vregs[0xb0 / 4] >> 16) & 0x3ff;
+		if (page == 0x38 || page == 0x39)
+			m_draw_base = 0x02000000 + (page - 0x38) * 0x96000;
+		else
+			logerror("draw target page %03x\n", page);
+	}
+	else if (offset == 0x84 / 4)
 		draw_primitive();
 	else if (offset == 0x20 / 4 && (data & 0x1f) == 0x0b)
 		fill_rect();
@@ -1026,7 +1044,10 @@ void nexus3d_state::raster_triangle(float const *v0, float const *v1, float cons
 			int r, g, b;
 			if constexpr (Textured)
 			{
-				uint16_t const c = texel(st, int(att[4]), int(att[5]));
+				// A sprite placed on half pixels at scale 1 (the loading screens) has
+				// its pixel centres on texel edges: u and v land on whole numbers
+				// give or take a rounding, the bias keeps them one texel a pixel.
+				uint16_t const c = texel(st, int(att[4] + 1.0f / 256), int(att[5] + 1.0f / 256));
 				if (st.keyed && c == st.key)
 					continue;
 				r = ((c >> 11) & 0x1f) * mr >> 8; g = ((c >> 5) & 0x3f) * mg >> 8; b = (c & 0x1f) * mb >> 8;
@@ -1102,6 +1123,9 @@ void nexus3d_state::machine_start()
 				}, this);
 		machine().save().register_postload(save_prepost_delegate([] { g_n3d_hw.full_upload = true; }, "hw_full_upload"));
 	}
+	save_item(NAME(m_display_base));
+	save_item(NAME(m_draw_base));
+	save_item(NAME(m_color_key));
 	save_item(NAME(m_i2c));
 	save_item(NAME(m_i2c_dev));
 	save_item(NAME(m_i2c_count));

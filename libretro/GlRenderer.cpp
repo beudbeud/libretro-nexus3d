@@ -116,12 +116,12 @@ namespace
     "  if ((vSt.x & 1u) != 0u) {\n"
     "    PRECISE float uf = vG1.z + s * vG2.x + t * vG2.z;\n"
     "    PRECISE float vf = vG1.w + s * vG2.y + t * vG2.w;\n"
-    "    int u = int(uf), v = int(vf);\n"
+    "    int u = int(uf + 1.0 / 256.0), v = int(vf + 1.0 / 256.0);\n"
     "    uint page = (vSt.x >> 8u) & 63u, fmt = (vSt.x >> 4u) & 15u;\n"
     "    uint ox = vSt.y & 0xffffu, oy = vSt.y >> 16u, w = vSt.z & 0xffffu, h = vSt.z >> 16u;\n"
     "    uint y = oy + wrapu(uint(v), h);\n"
     "    uint col;\n"
-    "    if (fmt == 0u) { uint uu = wrapu(uint(u), w * 4u); col = clut((texword(page, ox + (uu >> 2u), y) >> ((uu & 3u) * 4u)) & 15u); }\n"
+    "    if (fmt == 0u) { uint uu = wrapu(uint(u), w * 4u); col = clut((texword(page, ox + (uu >> 2u), y) >> (((uu & 3u) ^ 1u) * 4u)) & 15u); }\n"
     "    else if (fmt == 2u) { uint uu = wrapu(uint(u), w * 2u); uint pair = texword(page, ox + (uu >> 1u), y); col = clut((uu & 1u) != 0u ? pair >> 8u : pair & 255u); }\n"
     "    else col = texword(page, ox + wrapu(uint(u), w), y);\n"
     "    if ((vSt.x & 2u) != 0u && col == (vSt.x >> 16u)) discard;\n"
@@ -152,11 +152,13 @@ namespace
   constexpr char kComposeFs[] =
     "uniform highp sampler2D uFb0, uFb1;\n"
     "uniform int uShift;\n"
+    "uniform int uKey;\n"
     "out vec4 oColor;\n"
     "void main() {\n"
     "  int w = uShift + int(gl_FragCoord.y) * 640 + int(gl_FragCoord.x);\n"
     "  vec3 c = w < 307200 ? texelFetch(uFb0, ivec2(w % 640, w / 640), 0).rgb : texelFetch(uFb1, ivec2((w - 307200) % 640, (w - 307200) / 640), 0).rgb;\n"
     "  ivec3 i = ivec3(c * vec3(31.0, 63.0, 31.0) + 0.5);\n"
+    "  if (uKey >= 0 && ((i.r << 11) | (i.g << 5) | i.b) == uKey) i = ivec3(0);\n"
     "  ivec3 e = ivec3((i.r << 3) | (i.r >> 2), (i.g << 2) | (i.g >> 4), (i.b << 3) | (i.b >> 2));\n"
     "  oColor = vec4(vec3(e) / 255.0, 1.0);\n"
     "}\n";
@@ -322,6 +324,7 @@ bool GlRenderer::Init(N3DGlGetProc getProc, bool gles)
   mGl.Uniform1i(mGl.GetUniformLocation(mComposeProgram, "uFb0"), 0);
   mGl.Uniform1i(mGl.GetUniformLocation(mComposeProgram, "uFb1"), 1);
   mShiftLoc = mGl.GetUniformLocation(mComposeProgram, "uShift");
+  mKeyLoc = mGl.GetUniformLocation(mComposeProgram, "uKey");
   mGl.UseProgram(0);
 
   mGl.GenVertexArrays(1, &mEmptyVao);
@@ -467,7 +470,7 @@ bool GlRenderer::SetBlend(uint32_t mode)
   return false;
 }
 
-void GlRenderer::Render(const n3d_hw_list& list, uint32_t displayBase, uintptr_t fbo)
+void GlRenderer::Render(const n3d_hw_list& list, uint32_t displayBase, uint32_t colorKey, uintptr_t fbo)
 {
   if (!mReady)
     return;
@@ -601,6 +604,7 @@ void GlRenderer::Render(const n3d_hw_list& list, uint32_t displayBase, uintptr_t
   {
     mGl.UseProgram(mComposeProgram);
     mGl.Uniform1i(mShiftLoc, (GLint_)(off % kFbSize / 2));
+    mGl.Uniform1i(mKeyLoc, (colorKey & 0x10000) ? (GLint_)(colorKey & 0xffff) : -1);
     mGl.ActiveTexture(GL_TEXTURE0_ + 1);
     mGl.BindTexture(GL_TEXTURE_2D_, next->tex);
     mGl.ActiveTexture(GL_TEXTURE0_);

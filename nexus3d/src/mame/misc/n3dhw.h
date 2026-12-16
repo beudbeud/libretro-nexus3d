@@ -55,6 +55,7 @@ struct n3d_hw_state
 	n3d_hw_list list;                        // being recorded
 	int clut_row = -1;                       // row of list.cluts holding the current CLUT
 	uint32_t display_base = 0x02000000;      // frame buffer to show
+	uint32_t color_key = 0;                  // 0xc0001c50: bit 16 on, RGB565 shown as black
 	uint16_t const *texram = nullptr;        // 64 pages of 1024 x 1024 words
 	std::atomic<bool> full_upload { true };  // texture RAM changed wholesale (start, state load, reset)
 

@@ -26,8 +26,9 @@ class GlRenderer
     void Shutdown(bool contextAlive);
     //! The whole texture RAM (64 pages of 1024 x 1024 words).
     void UploadTexram(const uint16_t* texram);
-    //! Replay a frame's list, then show the frame buffer at displayBase in fbo (640x480).
-    void Render(const n3d_hw_list& list, uint32_t displayBase, uintptr_t fbo);
+    //! Replay a frame's list, then show the frame buffer at displayBase in fbo (640x480),
+    //! colorKey (bit 16 on) as black.
+    void Render(const n3d_hw_list& list, uint32_t displayBase, uint32_t colorKey, uintptr_t fbo);
     [[nodiscard]] bool Ready() const { return mReady; }
 
   private:
@@ -98,7 +99,7 @@ class GlRenderer
     bool mReady = false;
     bool mGles = false;
     GLuint_ mTriProgram = 0, mComposeProgram = 0;
-    GLint_ mBlendLoc = -1, mDstReadLoc = -1, mShiftLoc = -1;
+    GLint_ mBlendLoc = -1, mDstReadLoc = -1, mShiftLoc = -1, mKeyLoc = -1;
     uint32_t mWarnedTarget = 0;
     GLuint_ mTriVao = 0, mTriVbo = 0, mEmptyVao = 0;
     GLuint_ mTexramTex = 0, mClutTex = 0, mDstTex = 0;

@@ -233,12 +233,13 @@ RETRO_API void retro_run(void)
   ReadInputs();
   uint32_t width = 0, height = 0, pitch = 0;
   const uint32_t* pixels = nullptr;
-  uint32_t displayBase = 0;
+  uint32_t displayBase = 0, colorKey = 0;
   if (gHwActive)
   {
     // Taken while parked: the list holds everything drawn up to this frame.
     g_n3d_hw.take(gHwList);
     displayBase = g_n3d_hw.display_base;
+    colorKey = g_n3d_hw.color_key;
     if (gHwContextUp && g_n3d_hw.full_upload.exchange(false))
       gGlRenderer.UploadTexram(g_n3d_hw.texram);
   }
@@ -260,7 +261,7 @@ RETRO_API void retro_run(void)
   {
     if (gHwContextUp && gGlRenderer.Ready())
     {
-      gGlRenderer.Render(gHwList, displayBase, gHwRender.get_current_framebuffer());
+      gGlRenderer.Render(gHwList, displayBase, colorKey, gHwRender.get_current_framebuffer());
       gVideoCb(RETRO_HW_FRAME_BUFFER_VALID, gAvWidth, gAvHeight, 0);
     }
     else
