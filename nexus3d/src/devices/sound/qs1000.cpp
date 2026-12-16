@@ -235,6 +235,13 @@ void qs1000_device::device_start()
 	// gives reasonable results
 	m_stream = stream_alloc(0, 2, clock() / 32 / QS1000_RATE_DIV);
 
+	memory_region *const rom = memregion(DEVICE_SELF);
+	if (rom && rom->bytes() <= 0x1000000 && !(rom->bytes() & (rom->bytes() - 1)))
+	{
+		m_rom_ptr = rom->base();
+		m_rom_mask = rom->bytes() - 1;
+	}
+
 	// a key on before any parameter write must not read uninitialised registers
 	std::fill(std::begin(m_wave_regs), std::end(m_wave_regs), 0);
 	for (auto &chan : m_channels)
@@ -505,7 +512,7 @@ void qs1000_device::sound_stream_update(sound_stream &stream)
 							chan.m_adpcm.save();
 						}
 
-						uint8_t data = read_byte((chan.m_start + chan.m_adpcm_addr) >> 1);
+						uint8_t data = rom_r((chan.m_start + chan.m_adpcm_addr) >> 1);
 						uint8_t nibble = (chan.m_adpcm_addr & 1 ? data : data >> 4) & 0xf;
 						chan.m_adpcm_signal = chan.m_adpcm.clock(nibble);
 					}
@@ -542,8 +549,8 @@ void qs1000_device::sound_stream_update(sound_stream &stream)
 					uint32_t next = chan.m_addr + 1;
 					if (next >= chan.m_loop_end && (chan.m_flags & QS1000_LOOP) && chan.m_loop_end > chan.m_loop_start)
 						next = chan.m_loop_start;
-					int32_t const s0 = int8_t(read_byte(chan.m_addr) - 128);
-					int32_t const s1 = int8_t(read_byte(next) - 128);
+					int32_t const s0 = int8_t(rom_r(chan.m_addr) - 128);
+					int32_t const s1 = int8_t(rom_r(next) - 128);
 					int32_t const frac = chan.m_acc >> 10;
 					int32_t const result = (s0 * (256 - frac) + s1 * frac) >> 4;
 
@@ -565,9 +572,9 @@ void qs1000_device::start_voice(int ch)
 	uint32_t table_addr = (m_channels[ch].m_regs[0x01] << 16) | (m_channels[ch].m_regs[0x02] << 8) | m_channels[ch].m_regs[0x03];
 
 	// Fetch the sound information
-	uint16_t freq = (read_byte(table_addr + 0) << 8) | read_byte(table_addr + 1);
-	uint16_t word1 = (read_byte(table_addr + 2) << 8) | read_byte(table_addr + 3);
-	uint16_t base = (read_byte(table_addr + 4) << 8) | read_byte(table_addr + 5);
+	uint16_t freq = (rom_r(table_addr + 0) << 8) | rom_r(table_addr + 1);
+	uint16_t word1 = (rom_r(table_addr + 2) << 8) | rom_r(table_addr + 3);
+	uint16_t base = (rom_r(table_addr + 4) << 8) | rom_r(table_addr + 5);
 
 	LOG("[%.6x] Freq:%.4x  ????:%.4x  Addr:%.4x\n", table_addr, freq, word1, base);
 
@@ -576,42 +583,42 @@ void qs1000_device::start_voice(int ch)
 		return;
 
 	// Fetch the sample pointers and flags
-	uint8_t byte0 = read_byte(base);
+	uint8_t byte0 = rom_r(base);
 
 	uint32_t start_addr;
 
 	start_addr  = byte0 << 16;
-	start_addr |= read_byte(base + 1) << 8;
-	start_addr |= read_byte(base + 2) << 0;
+	start_addr |= rom_r(base + 1) << 8;
+	start_addr |= rom_r(base + 2) << 0;
 	start_addr &= QS1000_ADDRESS_MASK;
 
 	uint32_t loop_start;
 
 	loop_start = (byte0 & 0xf0) << 16;
-	loop_start |= read_byte(base + 3) << 12;
-	loop_start |= read_byte(base + 4) << 4;
-	loop_start |= read_byte(base + 5) >> 4;
+	loop_start |= rom_r(base + 3) << 12;
+	loop_start |= rom_r(base + 4) << 4;
+	loop_start |= rom_r(base + 5) >> 4;
 	loop_start &= QS1000_ADDRESS_MASK;
 
 	uint32_t loop_end;
 
 	loop_end = (byte0 & 0xf0) << 16;
-	loop_end |= (read_byte(base + 5) & 0xf) << 16;
-	loop_end |= read_byte(base + 6) << 8;
-	loop_end |= read_byte(base + 7);
+	loop_end |= (rom_r(base + 5) & 0xf) << 16;
+	loop_end |= rom_r(base + 6) << 8;
+	loop_end |= rom_r(base + 7);
 	loop_end &= QS1000_ADDRESS_MASK;
 
-	uint8_t byte8 = read_byte(base + 8);
+	uint8_t byte8 = rom_r(base + 8);
 
 	if (VERBOSE & LOG_GENERAL)
 	{
-		uint8_t byte9 = read_byte(base + 9);
-		uint8_t byte10 = read_byte(base + 10);
-		uint8_t byte11 = read_byte(base + 11);
-		uint8_t byte12 = read_byte(base + 12);
-		uint8_t byte13 = read_byte(base + 13);
-		uint8_t byte14 = read_byte(base + 14);
-		uint8_t byte15 = read_byte(base + 15);
+		uint8_t byte9 = rom_r(base + 9);
+		uint8_t byte10 = rom_r(base + 10);
+		uint8_t byte11 = rom_r(base + 11);
+		uint8_t byte12 = rom_r(base + 12);
+		uint8_t byte13 = rom_r(base + 13);
+		uint8_t byte14 = rom_r(base + 14);
+		uint8_t byte15 = rom_r(base + 15);
 
 		LOG("[%.6x] Sample Start:%.6x  Loop Start:%.6x  Loop End:%.6x  Params: %.2x %.2x %.2x %.2x %.2x %.2x %.2x %.2x\n", base, start_addr, loop_start, loop_end, byte8, byte9, byte10, byte11, byte12, byte13, byte14, byte15);
 	}
@@ -625,7 +632,7 @@ void qs1000_device::start_voice(int ch)
 	m_channels[ch].m_level = word1 & 0xff;
 	// Byte 12 bit 5 is only set on drum kit samples: the player never keys
 	// them off, and without the envelope a looped one would ring forever.
-	bool const loop = (byte8 & 0x80) && !(read_byte(base + 12) & 0x20);
+	bool const loop = (byte8 & 0x80) && !(rom_r(base + 12) & 0x20);
 	m_channels[ch].m_flags = QS1000_PLAYING | QS1000_KEYON | (loop ? QS1000_LOOP : 0);
 
 	if (byte8 & 0x08)

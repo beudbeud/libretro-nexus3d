@@ -1123,6 +1123,26 @@ void nexus3d_state::machine_start()
 		m_qs1000b->cpu().set_disable();
 	else
 	{
+		m_qs1000b->cpu().set_rxd_probe([this] (attotime &next)
+		{
+			// what qs1000b_p3_r would read, without consuming the queue
+			attotime const now = m_qs1000b->cpu().local_time();
+			int level = m_midi_rxd;
+			next = attotime::never;
+			for (uint32_t n = m_midi_tail; n != m_midi_head; n++)
+			{
+				unsigned const i = n % MIDI_QUEUE;
+				attotime const t(m_midi_sec[i], m_midi_atto[i]);
+				if (t > now)
+				{
+					next = t;
+					break;
+				}
+				level = m_midi_level[i];
+			}
+			return level;
+		});
+
 		// u107 takes programs 0-2 (acoustic pianos) from the Eolith game ROM,
 		// not qs1001a. Point them at the one table set of qs1001a nothing else
 		// uses (0x3920, second layer 0x3b30), presumably the GM piano.

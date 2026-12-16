@@ -91,6 +91,10 @@ private:
 	};
 
 	void start_voice(int ch);
+	u8 rom_r(offs_t addr) { return m_rom_ptr ? m_rom_ptr[addr & m_rom_mask] : read_byte(addr); }
+
+	const u8 *m_rom_ptr = nullptr;  // the region when it is all the ROM space sees (power-of-two size, mirrored)
+	offs_t m_rom_mask = 0;
 
 	bool                    m_external_rom;
 

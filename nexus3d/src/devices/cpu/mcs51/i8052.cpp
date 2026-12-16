@@ -13,6 +13,7 @@ i8052_device::i8052_device(const machine_config &mconfig, device_type type, cons
 	: mcs51_cpu_device(mconfig, type, tag, owner, clock, program_width, 8)
 {
 	m_num_interrupts = 6;
+	m_fast_t2con = &m_t2con;
 }
 
 i8052_device::i8052_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock)

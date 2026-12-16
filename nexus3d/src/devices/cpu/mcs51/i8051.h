@@ -45,6 +45,11 @@ public:
 	template <unsigned N> auto port_in_cb() { return m_port_in_cb[N].bind(); }
 	template <unsigned N> auto port_out_cb() { return m_port_out_cb[N].bind(); }
 
+	// Optional: what RxD (P3.0) reads, without side effects. Returns the level
+	// now and sets next to when it next changes (attotime::never if unknown
+	// to change). Lets the serial receiver skip its idle sampling.
+	void set_rxd_probe(std::function<int (attotime &next)> probe) { m_rxd_probe = std::move(probe); }
+
 protected:
 	enum {
 		AS_SFR = 4, // Internal SFR access space
@@ -208,8 +213,10 @@ protected:
 	void idata_map(address_map &map) ATTR_COLD;
 	virtual void sfr_map(address_map &map) ATTR_COLD;
 
-	u8 read_direct(u8 r) { return r < 0x80 ? m_idata.read_byte(r) : m_sfr.read_byte(r); }
-	void write_direct(u8 r, u8 data) { if (r < 0x80) m_idata.write_byte(r, data); else m_sfr.write_byte(r, data); }
+	u8 read_direct(u8 r) { return r < 0x80 ? m_internal_ram[r] : sfr_r(r); }
+	void write_direct(u8 r, u8 data) { if (r < 0x80) m_internal_ram[r] = data; else sfr_w(r, data); }
+	u8 sfr_r(u8 r);
+	void sfr_w(u8 r, u8 data);
 
 	// SFR Callbacks
 	u8 psw_r();
@@ -314,8 +321,18 @@ protected:
 	u8 port_default_r(int port);
 	void port_default_w(int port, u8 data);
 
-	u8 iram_r(offs_t offset);
-	void iram_w(offs_t offset, u8 data);
+	// program ROM and external RAM read in place where they are plain memory
+	u8 prog_r(u16 a) { return a <= m_prog_end ? m_prog_base[a] : m_program.read_byte(a); }
+	u8 xdata_r(u32 a) { return s32(a) <= m_xram_end ? m_xram_base[a] : m_xdata.read_byte(a); }
+	void xdata_w(u32 a, u8 data) { if (s32(a) <= m_xram_end) m_xram_base[a] = data; else m_xdata.write_byte(a, data); }
+	void find_direct_memory();
+	const u8 *m_prog_base = nullptr;
+	u8 *m_xram_base = nullptr;
+	s32 m_prog_end = -1, m_xram_end = -1;
+	bool m_direct_checked = false;
+
+	u8 iram_r(u8 offset) { return offset <= m_ram_mask ? m_internal_ram[offset] : m_idata.read_byte(offset); }
+	void iram_w(u8 offset, u8 data) { if (offset <= m_ram_mask) m_internal_ram[offset] = data; else m_idata.write_byte(offset, data); }
 	void push_pc();
 	void pop_pc();
 	u8 bit_address_r(u8 offset);
@@ -330,6 +347,18 @@ protected:
 	void execute_op(u8 op);
 	void check_irqs();
 	void burn_cycles(int cycles);
+	void burn_one();
+	int quiet_cycles(int limit);
+	void advance_quiet(int cycles);
+	int rxd_change_icount(const attotime &when);
+	void skip_idle_loop();
+
+	const u8 *m_fast_t2con = nullptr; // i8052 family: the quiet-cycle fast path applies
+	std::function<int (attotime &)> m_rxd_probe;
+	int m_quiet = 0;                // cycles quiet_cycles() vouched for, 0 after any SFR write
+	bool m_rxq_valid = false;
+	int m_rxq_level = 0;
+	int m_rxq_icount = 0;           // RxD changes for samples taken at m_icount <= this
 	void acall(u8 r);
 	void set_reg(u8 r, u8 v);
 	u8 r_reg(u8 r);

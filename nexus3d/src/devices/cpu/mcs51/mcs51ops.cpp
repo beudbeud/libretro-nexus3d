@@ -65,7 +65,7 @@ u8 mcs51_cpu_device::bit_address_r(u8 offset)
 		word = ((offset & 0x78) >> 3) * distance + 0x20;
 		bit_pos = offset & 0x7;
 		mask = (0x1 << bit_pos);
-		return((m_idata.read_byte(word) & mask) >> bit_pos);
+		return((m_internal_ram[word] & mask) >> bit_pos);
 	}
 	// SFR bit addressable registers
 	else
@@ -74,7 +74,7 @@ u8 mcs51_cpu_device::bit_address_r(u8 offset)
 		word = ((offset & 0x78) >> 3) * distance + 0x80;
 		bit_pos = offset & 0x7;
 		mask = (0x1 << bit_pos);
-		return ((m_sfr.read_byte(word) & mask) >> bit_pos);
+		return ((sfr_r(word) & mask) >> bit_pos);
 	}
 }
 
@@ -94,9 +94,9 @@ void mcs51_cpu_device::bit_address_w(u8 offset, u8 bit)
 		bit_pos = offset & 0x7;
 		bit = (bit & 0x1) << bit_pos;
 		mask = ~(1 << bit_pos) & 0xff;
-		result = m_idata.read_byte(word) & mask;
+		result = iram_r(word) & mask;
 		result = result | bit;
-		m_idata.write_byte(word, result);
+		iram_w(word, result);
 	}
 	// SFR bit addressable registers
 	else
@@ -106,9 +106,9 @@ void mcs51_cpu_device::bit_address_w(u8 offset, u8 bit)
 		bit_pos = offset & 0x7;
 		bit = (bit & 0x1) << bit_pos;
 		mask = ~(1 << bit_pos) & 0xff;
-		result = m_sfr.read_byte(word) & mask;
+		result = sfr_r(word) & mask;
 		result = result | bit;
-		m_sfr.write_byte(word, result);
+		sfr_w(word, result);
 	}
 }
 
@@ -154,21 +154,21 @@ void mcs51_cpu_device::do_sub_flags(u8 a, u8 data, u8 c)
 /*Push the current m_pc to the stack*/
 void mcs51_cpu_device::push_pc()
 {
-	m_idata.write_byte(++m_sp, m_pc);        //Store low byte of m_pc to Internal Ram
-	m_idata.write_byte(++m_sp, m_pc >> 8);   //Store hi byte of m_pc to next address in Internal Ram
+	iram_w(++m_sp, m_pc);        //Store low byte of m_pc to Internal Ram
+	iram_w(++m_sp, m_pc >> 8);   //Store hi byte of m_pc to next address in Internal Ram
 }
 
 /*Pop the current m_pc off the stack and into the pc*/
 void mcs51_cpu_device::pop_pc()
 {
-	m_pc = m_idata.read_byte(m_sp--) << 8;   //Store hi byte to m_pc
-	m_pc = m_pc | m_idata.read_byte(m_sp--); //Store lo byte to m_pc
+	m_pc = iram_r(m_sp--) << 8;   //Store hi byte to m_pc
+	m_pc = m_pc | iram_r(m_sp--); //Store lo byte to m_pc
 }
 
 //ACALL code addr                           /* 1: aaa1 0001 */
 void mcs51_cpu_device::acall(u8 r)
 {
-	u8 addr = m_program.read_byte(m_pc++);           //Grab code address byte
+	u8 addr = prog_r(m_pc++);           //Grab code address byte
 	push_pc();                              //Save m_pc to the stack
 	//Thanks Gerrit for help with this! :)
 	m_pc = (m_pc & 0xf800) | ((r & 0xe0) << 3) | addr;
@@ -177,7 +177,7 @@ void mcs51_cpu_device::acall(u8 r)
 //ADD A, #data                              /* 1: 0010 0100 */
 void mcs51_cpu_device::add_a_byte(u8 r)
 {
-	u8 data = m_program.read_byte(m_pc++);           //Grab data
+	u8 data = prog_r(m_pc++);           //Grab data
 	u8 result = m_acc + data;            //Add data to accumulator
 	do_add_flags(m_acc, data, 0);             //Set Flags
 	acc_w(result);                            //Store 8 bit result of addition in ACC
@@ -186,7 +186,7 @@ void mcs51_cpu_device::add_a_byte(u8 r)
 //ADD A, data addr                          /* 1: 0010 0101 */
 void mcs51_cpu_device::add_a_mem(u8 r)
 {
-	u8 addr = m_program.read_byte(m_pc++);           //Grab data address
+	u8 addr = prog_r(m_pc++);           //Grab data address
 	u8 data = read_direct(addr);            //Grab data from data address
 	u8 result = m_acc + data;            //Add data to accumulator
 	do_add_flags(m_acc, data, 0);             //Set Flags
@@ -196,7 +196,7 @@ void mcs51_cpu_device::add_a_mem(u8 r)
 //ADD A, @R0/@R1                            /* 1: 0010 011i */
 void mcs51_cpu_device::add_a_ir(u8 r)
 {
-	u8 data = m_idata.read_byte(r_reg(r));    //Grab data from memory pointed to by R0 or R1
+	u8 data = iram_r(r_reg(r));    //Grab data from memory pointed to by R0 or R1
 	u8 result = m_acc + data;            //Add data to accumulator
 	do_add_flags(m_acc, data, 0);             //Set Flags
 	acc_w(result);                            //Store 8 bit result of addition in ACC
@@ -214,7 +214,7 @@ void mcs51_cpu_device::add_a_r(u8 r)
 //ADDC A, #data                             /* 1: 0011 0100 */
 void mcs51_cpu_device::addc_a_byte(u8 r)
 {
-	u8 data = m_program.read_byte(m_pc++);           //Grab data
+	u8 data = prog_r(m_pc++);           //Grab data
 	u8 result = m_acc + data + BIT(m_psw, PSW_CY);   //Add data + carry flag to accumulator
 	do_add_flags(m_acc, data, BIT(m_psw, PSW_CY));        //Set Flags
 	acc_w(result);                            //Store 8 bit result of addition in ACC
@@ -223,7 +223,7 @@ void mcs51_cpu_device::addc_a_byte(u8 r)
 //ADDC A, data addr                         /* 1: 0011 0101 */
 void mcs51_cpu_device::addc_a_mem(u8 r)
 {
-	u8 addr = m_program.read_byte(m_pc++);           //Grab data address
+	u8 addr = prog_r(m_pc++);           //Grab data address
 	u8 data = read_direct(addr);            //Grab data from data address
 	u8 result = m_acc + data + BIT(m_psw, PSW_CY);   //Add data + carry flag to accumulator
 	do_add_flags(m_acc, data, BIT(m_psw, PSW_CY));        //Set Flags
@@ -233,7 +233,7 @@ void mcs51_cpu_device::addc_a_mem(u8 r)
 //ADDC A, @R0/@R1                           /* 1: 0011 011i */
 void mcs51_cpu_device::addc_a_ir(u8 r)
 {
-	u8 data = m_idata.read_byte(r_reg(r));    //Grab data from memory pointed to by R0 or R1
+	u8 data = iram_r(r_reg(r));    //Grab data from memory pointed to by R0 or R1
 	u8 result = m_acc + data + BIT(m_psw, PSW_CY);   //Add data + carry flag to accumulator
 	do_add_flags(m_acc, data, BIT(m_psw, PSW_CY));        //Set Flags
 	acc_w(result);                            //Store 8 bit result of addition in ACC
@@ -251,7 +251,7 @@ void mcs51_cpu_device::addc_a_r(u8 r)
 //AJMP code addr                            /* 1: aaa0 0001 */
 void mcs51_cpu_device::ajmp(u8 r)
 {
-	u8 addr = m_program.read_byte(m_pc++);           //Grab code address byte
+	u8 addr = prog_r(m_pc++);           //Grab code address byte
 	//Thanks Gerrit for help with this! :)
 	m_pc = (m_pc & 0xf800) | ((r & 0xe0) << 3) | addr;
 }
@@ -259,7 +259,7 @@ void mcs51_cpu_device::ajmp(u8 r)
 //ANL data addr, A                          /* 1: 0101 0010 */
 void mcs51_cpu_device::anl_mem_a(u8 r)
 {
-	u8 addr = m_program.read_byte(m_pc++);           //Grab data address
+	u8 addr = prog_r(m_pc++);           //Grab data address
 	u8 data = read_direct(addr);            //Grab data from data address
 	write_direct(addr, data & m_acc);               //Set data address value to it's value Logical AND with m_acc
 }
@@ -267,8 +267,8 @@ void mcs51_cpu_device::anl_mem_a(u8 r)
 //ANL data addr, #data                      /* 1: 0101 0011 */
 void mcs51_cpu_device::anl_mem_byte(u8 r)
 {
-	u8 addr = m_program.read_byte(m_pc++);           //Grab data address
-	u8 data = m_program.read_byte(m_pc++);           //Grab data
+	u8 addr = prog_r(m_pc++);           //Grab data address
+	u8 data = prog_r(m_pc++);           //Grab data
 	u8 srcdata = read_direct(addr);         //Grab data from data address
 	write_direct(addr, srcdata & data);           //Set data address value to it's value Logical AND with Data
 }
@@ -276,14 +276,14 @@ void mcs51_cpu_device::anl_mem_byte(u8 r)
 //ANL A, #data                              /* 1: 0101 0100 */
 void mcs51_cpu_device::anl_a_byte(u8 r)
 {
-	u8 data = m_program.read_byte(m_pc++);           //Grab data
+	u8 data = prog_r(m_pc++);           //Grab data
 	acc_w(m_acc & data);                    //Set ACC to value of ACC Logical AND with Data
 }
 
 //ANL A, data addr                          /* 1: 0101 0101 */
 void mcs51_cpu_device::anl_a_mem(u8 r)
 {
-	u8 addr = m_program.read_byte(m_pc++);           //Grab data address
+	u8 addr = prog_r(m_pc++);           //Grab data address
 	u8 data = read_direct(addr);            //Grab data from data address
 	acc_w(m_acc & data);                    //Set ACC to value of ACC Logical AND with Data
 }
@@ -291,7 +291,7 @@ void mcs51_cpu_device::anl_a_mem(u8 r)
 //ANL A, @RO/@R1                            /* 1: 0101 011i */
 void mcs51_cpu_device::anl_a_ir(u8 r)
 {
-	u8 data = m_idata.read_byte(r_reg(r));  //Grab data from address R0 or R1 points to
+	u8 data = iram_r(r_reg(r));  //Grab data from address R0 or R1 points to
 	acc_w(m_acc & data);                    //Set ACC to value of ACC Logical AND with Data
 }
 
@@ -305,7 +305,7 @@ void mcs51_cpu_device::anl_a_r(u8 r)
 //ANL C, bit addr                           /* 1: 1000 0010 */
 void mcs51_cpu_device::anl_c_bitaddr(u8 r)
 {
-	u8 addr = m_program.read_byte(m_pc++);           //Grab bit address
+	u8 addr = prog_r(m_pc++);           //Grab bit address
 	u8 bit = bit_address_r(addr);              //Grab bit data from bit address
 	m_psw &= (bit << 7) | 0x7f;        //Set Carry flag to Carry Flag Value Logical AND with Bit
 }
@@ -313,7 +313,7 @@ void mcs51_cpu_device::anl_c_bitaddr(u8 r)
 //ANL C,/bit addr                           /* 1: 1011 0000 */
 void mcs51_cpu_device::anl_c_nbitaddr(u8 r)
 {
-	u8 addr = m_program.read_byte(m_pc++);           //Grab bit address
+	u8 addr = prog_r(m_pc++);           //Grab bit address
 	u8 bit = bit_address_r(addr);              //Grab bit data from bit address
 	bit = (~bit & 1);                       //Complement bit
 	m_psw &= (bit << 7) | 0x7f;                       //Set Carry flag to Carry Flag Value Logical AND with Complemented Bit
@@ -322,8 +322,8 @@ void mcs51_cpu_device::anl_c_nbitaddr(u8 r)
 //CJNE A, #data, code addr                  /* 1: 1011 0100 */
 void mcs51_cpu_device::cjne_a_byte(u8 r)
 {
-	u8 data = m_program.read_byte(m_pc++);           //Grab data
-	s8 rel_addr = m_program.read_byte(m_pc++);        //Grab relative code address
+	u8 data = prog_r(m_pc++);           //Grab data
+	s8 rel_addr = prog_r(m_pc++);        //Grab relative code address
 
 	if (m_acc != data)                        //Jump if values are not equal
 	{
@@ -337,8 +337,8 @@ void mcs51_cpu_device::cjne_a_byte(u8 r)
 //CJNE A, data addr, code addr              /* 1: 1011 0101 */
 void mcs51_cpu_device::cjne_a_mem(u8 r)
 {
-	u8 addr = m_program.read_byte(m_pc++);           //Grab data address
-	s8 rel_addr = m_program.read_byte(m_pc++);        //Grab relative code address
+	u8 addr = prog_r(m_pc++);           //Grab data address
+	s8 rel_addr = prog_r(m_pc++);        //Grab relative code address
 	u8 data = read_direct(addr);            //Pull value from data address
 
 	if (m_acc != data)                        //Jump if values are not equal
@@ -353,9 +353,9 @@ void mcs51_cpu_device::cjne_a_mem(u8 r)
 //CJNE @R0/@R1, #data, code addr            /* 1: 1011 011i */
 void mcs51_cpu_device::cjne_ir_byte(u8 r)
 {
-	u8 data = m_program.read_byte(m_pc++);           //Grab data
-	s8 rel_addr = m_program.read_byte(m_pc++);        //Grab relative code address
-	u8 srcdata = m_idata.read_byte(r_reg(r));    //Grab value pointed to by R0 or R1
+	u8 data = prog_r(m_pc++);           //Grab data
+	s8 rel_addr = prog_r(m_pc++);        //Grab relative code address
+	u8 srcdata = iram_r(r_reg(r));    //Grab value pointed to by R0 or R1
 
 	if (srcdata != data)                    //Jump if values are not equal
 	{
@@ -369,8 +369,8 @@ void mcs51_cpu_device::cjne_ir_byte(u8 r)
 //CJNE R0 to R7, #data, code addr           /* 1: 1011 1rrr */
 void mcs51_cpu_device::cjne_r_byte(u8 r)
 {
-	u8 data = m_program.read_byte(m_pc++);           //Grab data
-	s8 rel_addr = m_program.read_byte(m_pc++);        //Grab relative code address
+	u8 data = prog_r(m_pc++);           //Grab data
+	s8 rel_addr = prog_r(m_pc++);        //Grab relative code address
 	u8 srcdata = r_reg(r);             //Grab value of R0 - R7
 
 	if (srcdata != data)                    //Jump if values are not equal
@@ -385,7 +385,7 @@ void mcs51_cpu_device::cjne_r_byte(u8 r)
 //CLR bit addr                              /* 1: 1100 0010 */
 void mcs51_cpu_device::clr_bitaddr(u8 r)
 {
-	u8 addr = m_program.read_byte(m_pc++);           //Grab bit address
+	u8 addr = prog_r(m_pc++);           //Grab bit address
 	bit_address_w(addr, 0);                         //Clear bit at specified bit address
 }
 
@@ -404,7 +404,7 @@ void mcs51_cpu_device::clr_a(u8 r)
 //CPL bit addr                              /* 1: 1011 0010 */
 void mcs51_cpu_device::cpl_bitaddr(u8 r)
 {
-	u8 addr = m_program.read_byte(m_pc++);           //Grab bit address
+	u8 addr = prog_r(m_pc++);           //Grab bit address
 	u8 data = (~bit_address_r(addr)) & 1;
 	bit_address_w(addr, data);                      //Complement bit at specified bit address
 }
@@ -452,7 +452,7 @@ void mcs51_cpu_device::dec_a(u8 r)
 //DEC data addr                             /* 1: 0001 0101 */
 void mcs51_cpu_device::dec_mem(u8 r)
 {
-	u8 addr = m_program.read_byte(m_pc++);           //Grab data address
+	u8 addr = prog_r(m_pc++);           //Grab data address
 	u8 data = read_direct(addr);
 	write_direct(addr, data - 1);
 }
@@ -460,8 +460,8 @@ void mcs51_cpu_device::dec_mem(u8 r)
 //DEC @R0/@R1                               /* 1: 0001 011i */
 void mcs51_cpu_device::dec_ir(u8 r)
 {
-	u8 data = m_idata.read_byte(r_reg(r));
-	m_idata.write_byte(r_reg(r), data - 1);
+	u8 data = iram_r(r_reg(r));
+	iram_w(r_reg(r), data - 1);
 }
 
 //DEC R0 to R7                              /* 1: 0001 1rrr */
@@ -498,8 +498,8 @@ void mcs51_cpu_device::div_ab(u8 r)
 //DJNZ data addr, code addr                 /* 1: 1101 0101 */
 void mcs51_cpu_device::djnz_mem(u8 r)
 {
-	u8 addr = m_program.read_byte(m_pc++);           //Grab data address
-	s8 rel_addr = m_program.read_byte(m_pc++);        //Grab relative code address
+	u8 addr = prog_r(m_pc++);           //Grab data address
+	s8 rel_addr = prog_r(m_pc++);        //Grab relative code address
 	u8 data = read_direct(addr) - 1;         //Decrement value contained at data address
 	write_direct(addr, data);
 	if (data != 0)                  //Branch if decremented value is not 0
@@ -511,7 +511,7 @@ void mcs51_cpu_device::djnz_mem(u8 r)
 //DJNZ R0 to R7,code addr                   /* 1: 1101 1rrr */
 void mcs51_cpu_device::djnz_r(u8 r)
 {
-	s8 rel_addr = m_program.read_byte(m_pc++);        //Grab relative code address
+	s8 rel_addr = prog_r(m_pc++);        //Grab relative code address
 	set_reg(r, r_reg(r) - 1);               //Decrement value
 	if (r_reg(r) != 0)                      //Branch if contents of R0 - R7 is not 0
 	{
@@ -528,7 +528,7 @@ void mcs51_cpu_device::inc_a(u8 r)
 //INC data addr                             /* 1: 0000 0101 */
 void mcs51_cpu_device::inc_mem(u8 r)
 {
-	u8 addr = m_program.read_byte(m_pc++);           //Grab data address
+	u8 addr = prog_r(m_pc++);           //Grab data address
 	u8 data = read_direct(addr);
 	write_direct(addr, data + 1);
 }
@@ -536,8 +536,8 @@ void mcs51_cpu_device::inc_mem(u8 r)
 //INC @R0/@R1                               /* 1: 0000 011i */
 void mcs51_cpu_device::inc_ir(u8 r)
 {
-	u8 data = m_idata.read_byte(r_reg(r));
-	m_idata.write_byte(r_reg(r), data + 1);
+	u8 data = iram_r(r_reg(r));
+	iram_w(r_reg(r), data + 1);
 }
 
 //INC R0 to R7                              /* 1: 0000 1rrr */
@@ -556,8 +556,8 @@ void mcs51_cpu_device::inc_dptr(u8 r)
 //JB  bit addr, code addr                   /* 1: 0010 0000 */
 void mcs51_cpu_device::jb(u8 r)
 {
-	u8 addr = m_program.read_byte(m_pc++);           //Grab bit address
-	s8 rel_addr = m_program.read_byte(m_pc++);        //Grab relative code address
+	u8 addr = prog_r(m_pc++);           //Grab bit address
+	s8 rel_addr = prog_r(m_pc++);        //Grab relative code address
 	if (bit_address_r(addr))                        //If bit set at specified bit address, jump
 	{
 		m_pc = m_pc + rel_addr;
@@ -567,8 +567,8 @@ void mcs51_cpu_device::jb(u8 r)
 //JBC bit addr, code addr                   /* 1: 0001 0000 */
 void mcs51_cpu_device::jbc(u8 r)
 {
-	u8 addr = m_program.read_byte(m_pc++);           //Grab bit address
-	s8 rel_addr = m_program.read_byte(m_pc++);        //Grab relative code address
+	u8 addr = prog_r(m_pc++);           //Grab bit address
+	s8 rel_addr = prog_r(m_pc++);        //Grab relative code address
 	if (bit_address_r(addr))                        //If bit set at specified bit address, jump
 	{
 		m_pc = m_pc + rel_addr;
@@ -579,7 +579,7 @@ void mcs51_cpu_device::jbc(u8 r)
 //JC code addr                              /* 1: 0100 0000 */
 void mcs51_cpu_device::jc(u8 r)
 {
-	s8 rel_addr = m_program.read_byte(m_pc++);        //Grab relative code address
+	s8 rel_addr = prog_r(m_pc++);        //Grab relative code address
 	if (BIT(m_psw, PSW_CY))                             //Jump if Carry Flag Set
 	{
 		m_pc = m_pc + rel_addr;
@@ -595,8 +595,8 @@ void mcs51_cpu_device::jmp_iadptr(u8 r)
 //JNB bit addr, code addr                   /* 1: 0011 0000 */
 void mcs51_cpu_device::jnb(u8 r)
 {
-	u8 addr = m_program.read_byte(m_pc++);           //Grab bit address
-	s8 rel_addr = m_program.read_byte(m_pc++);        //Grab relative code address
+	u8 addr = prog_r(m_pc++);           //Grab bit address
+	s8 rel_addr = prog_r(m_pc++);        //Grab relative code address
 	if (!bit_address_r(addr))                       //If bit NOT set at specified bit address, jump
 	{
 		m_pc = m_pc + rel_addr;
@@ -606,7 +606,7 @@ void mcs51_cpu_device::jnb(u8 r)
 //JNC code addr                             /* 1: 0101 0000 */
 void mcs51_cpu_device::jnc(u8 r)
 {
-	s8 rel_addr = m_program.read_byte(m_pc++);        //Grab relative code address
+	s8 rel_addr = prog_r(m_pc++);        //Grab relative code address
 	if (!BIT(m_psw, PSW_CY))                            //Jump if Carry Flag not set
 	{
 		m_pc = m_pc + rel_addr;
@@ -616,7 +616,7 @@ void mcs51_cpu_device::jnc(u8 r)
 //JNZ code addr                             /* 1: 0111 0000 */
 void mcs51_cpu_device::jnz(u8 r)
 {
-	s8 rel_addr = m_program.read_byte(m_pc++);        //Grab relative code address
+	s8 rel_addr = prog_r(m_pc++);        //Grab relative code address
 	if (m_acc != 0)                           //Branch if m_acc is not 0
 	{
 		m_pc = m_pc + rel_addr;
@@ -626,7 +626,7 @@ void mcs51_cpu_device::jnz(u8 r)
 //JZ code addr                              /* 1: 0110 0000 */
 void mcs51_cpu_device::jz(u8 r)
 {
-	s8 rel_addr = m_program.read_byte(m_pc++);        //Grab relative code address
+	s8 rel_addr = prog_r(m_pc++);        //Grab relative code address
 	if (m_acc == 0)                           //Branch if m_acc is 0
 	{
 		m_pc = m_pc + rel_addr;
@@ -637,8 +637,8 @@ void mcs51_cpu_device::jz(u8 r)
 void mcs51_cpu_device::lcall(u8 r)
 {
 	u8 addr_hi, addr_lo;
-	addr_hi = m_program.read_byte(m_pc++);
-	addr_lo = m_program.read_byte(m_pc++);
+	addr_hi = prog_r(m_pc++);
+	addr_lo = prog_r(m_pc++);
 	push_pc();
 	m_pc = (u16)((addr_hi << 8) | addr_lo);
 }
@@ -647,29 +647,29 @@ void mcs51_cpu_device::lcall(u8 r)
 void mcs51_cpu_device::ljmp(u8 r)
 {
 	u8 addr_hi, addr_lo;
-	addr_hi = m_program.read_byte(m_pc++);
-	addr_lo = m_program.read_byte(m_pc++);
+	addr_hi = prog_r(m_pc++);
+	addr_lo = prog_r(m_pc++);
 	m_pc = (u16)((addr_hi << 8) | addr_lo);
 }
 
 //MOV A, #data                              /* 1: 0111 0100 */
 void mcs51_cpu_device::mov_a_byte(u8 r)
 {
-	u8 data = m_program.read_byte(m_pc++);           //Grab data
+	u8 data = prog_r(m_pc++);           //Grab data
 	acc_w(data);                          //Store data to ACC
 }
 
 //MOV A, data addr                          /* 1: 1110 0101 */
 void mcs51_cpu_device::mov_a_mem(u8 r)
 {
-	u8 addr = m_program.read_byte(m_pc++);           //Grab data address
+	u8 addr = prog_r(m_pc++);           //Grab data address
 	acc_w(read_direct(addr));                  //Store contents of data address to ACC
 }
 
 //MOV A,@RO/@R1                             /* 1: 1110 011i */
 void mcs51_cpu_device::mov_a_ir(u8 r)
 {
-	acc_w(m_idata.read_byte(r_reg(r)));             //Store contents of address pointed by R0 or R1 to ACC
+	acc_w(iram_r(r_reg(r)));             //Store contents of address pointed by R0 or R1 to ACC
 }
 
 //MOV A,R0 to R7                            /* 1: 1110 1rrr */
@@ -681,8 +681,8 @@ void mcs51_cpu_device::mov_a_r(u8 r)
 //MOV data addr, #data                      /* 1: 0111 0101 */
 void mcs51_cpu_device::mov_mem_byte(u8 r)
 {
-	u8 addr = m_program.read_byte(m_pc++);           //Grab data address
-	u8 data = m_program.read_byte(m_pc++);           //Grab data
+	u8 addr = prog_r(m_pc++);           //Grab data address
+	u8 data = prog_r(m_pc++);           //Grab data
 	write_direct(addr, data);                     //Store data to data address location
 }
 
@@ -691,36 +691,36 @@ void mcs51_cpu_device::mov_mem_mem(u8 r)
 {
 	//1st address is src, 2nd is dst, but the mov command works as mov dst,src)
 	u8 src,dst;
-	src = m_program.read_byte(m_pc++);                    //Grab source data address
-	dst = m_program.read_byte(m_pc++);                    //Grab destination data address
+	src = prog_r(m_pc++);                    //Grab source data address
+	dst = prog_r(m_pc++);                    //Grab destination data address
 	write_direct(dst, read_direct(src));               //Read source address contents and store to destination address
 }
 
 //MOV @R0/@R1, #data                        /* 1: 0111 011i */
 void mcs51_cpu_device::mov_ir_byte(u8 r)
 {
-	u8 data = m_program.read_byte(m_pc++);           //Grab data
-	m_idata.write_byte(r_reg(r), data);                //Store data to address pointed by R0 or R1
+	u8 data = prog_r(m_pc++);           //Grab data
+	iram_w(r_reg(r), data);                //Store data to address pointed by R0 or R1
 }
 
 //MOV R0 to R7, #data                       /* 1: 0111 1rrr */
 void mcs51_cpu_device::mov_r_byte(u8 r)
 {
-	u8 data = m_program.read_byte(m_pc++);           //Grab data
+	u8 data = prog_r(m_pc++);           //Grab data
 	set_reg(r, data);                       //Store to R0 - R7
 }
 
 //MOV data addr, @R0/@R1                    /* 1: 1000 011i */
 void mcs51_cpu_device::mov_mem_ir(u8 r)
 {
-	u8 addr = m_program.read_byte(m_pc++);           //Grab data address
-	write_direct(addr, m_idata.read_byte(r_reg(r)));        //Store contents pointed to by R0 or R1 to data address
+	u8 addr = prog_r(m_pc++);           //Grab data address
+	write_direct(addr, iram_r(r_reg(r)));        //Store contents pointed to by R0 or R1 to data address
 }
 
 //MOV data addr,R0 to R7                    /* 1: 1000 1rrr */
 void mcs51_cpu_device::mov_mem_r(u8 r)
 {
-	u8 addr = m_program.read_byte(m_pc++);           //Grab data address
+	u8 addr = prog_r(m_pc++);           //Grab data address
 	write_direct(addr, r_reg(r));                 //Store contents of R0 - R7 to data address
 }
 
@@ -728,43 +728,43 @@ void mcs51_cpu_device::mov_mem_r(u8 r)
 void mcs51_cpu_device::mov_dptr_byte(u8 r)
 {
 	u8 data_hi, data_lo;
-	data_hi = m_program.read_byte(m_pc++);                //Grab hi byte
-	data_lo = m_program.read_byte(m_pc++);                //Grab lo byte
+	data_hi = prog_r(m_pc++);                //Grab hi byte
+	data_lo = prog_r(m_pc++);                //Grab lo byte
 	m_dptr = (data_hi << 8) | data_lo;      //Store to DPTR
 }
 
 //MOV bit addr, C                           /* 1: 1001 0010 */
 void mcs51_cpu_device::mov_bitaddr_c(u8 r)
 {
-	u8 addr = m_program.read_byte(m_pc++);           //Grab bit address
+	u8 addr = prog_r(m_pc++);           //Grab bit address
 	bit_address_w(addr, BIT(m_psw, PSW_CY));                    //Store Carry Flag to Bit Address
 }
 
 //MOV @R0/@R1, data addr                    /* 1: 1010 011i */
 void mcs51_cpu_device::mov_ir_mem(u8 r)
 {
-	u8 addr = m_program.read_byte(m_pc++);           //Grab data address
-	m_idata.write_byte(r_reg(r), read_direct(addr));        //Store data from data address to address pointed to by R0 or R1
+	u8 addr = prog_r(m_pc++);           //Grab data address
+	iram_w(r_reg(r), read_direct(addr));        //Store data from data address to address pointed to by R0 or R1
 }
 
 //MOV R0 to R7, data addr                   /* 1: 1010 1rrr */
 void mcs51_cpu_device::mov_r_mem(u8 r)
 {
-	u8 addr = m_program.read_byte(m_pc++);           //Grab data address
+	u8 addr = prog_r(m_pc++);           //Grab data address
 	set_reg(r, read_direct(addr));               //Store to R0 - R7
 }
 
 //MOV data addr, A                          /* 1: 1111 0101 */
 void mcs51_cpu_device::mov_mem_a(u8 r)
 {
-	u8 addr = m_program.read_byte(m_pc++);           //Grab data address
+	u8 addr = prog_r(m_pc++);           //Grab data address
 	write_direct(addr, m_acc);                      //Store A to data address
 }
 
 //MOV @R0/@R1, A                            /* 1: 1111 011i */
 void mcs51_cpu_device::mov_ir_a(u8 r)
 {
-	m_idata.write_byte(r_reg(r), m_acc);                 //Store A to location pointed to by R0 or R1
+	iram_w(r_reg(r), m_acc);                 //Store A to location pointed to by R0 or R1
 }
 
 //MOV R0 to R7, A                           /* 1: 1111 1rrr */
@@ -777,21 +777,21 @@ void mcs51_cpu_device::mov_r_a(u8 r)
 void mcs51_cpu_device::movc_a_iapc(u8 r)
 {
 	u8 data;
-	data = m_program.read_byte(m_acc + m_pc);             //Move a byte from CODE(Program) Memory and store to ACC
+	data = prog_r(m_acc + m_pc);             //Move a byte from CODE(Program) Memory and store to ACC
 	acc_w(data);
 }
 
 //MOV C, bit addr                           /* 1: 1010 0010 */
 void mcs51_cpu_device::mov_c_bitaddr(u8 r)
 {
-	u8 addr = m_program.read_byte(m_pc++);           //Grab bit address
+	u8 addr = prog_r(m_pc++);           //Grab bit address
 	set_cy(bit_address_r(addr));                    //Store Bit from Bit Address to Carry Flag
 }
 
 //MOVC A, @A + m_dptr                         /* 1: 1001 0011 */
 void mcs51_cpu_device::movc_a_iadptr(u8 r)
 {
-	u8 data = m_program.read_byte(m_acc + m_dptr);           //Move a byte from CODE(Program) Memory and store to ACC
+	u8 data = prog_r(m_acc + m_dptr);           //Move a byte from CODE(Program) Memory and store to ACC
 	acc_w(data);
 }
 
@@ -800,7 +800,7 @@ void mcs51_cpu_device::movc_a_iadptr(u8 r)
 void mcs51_cpu_device::movx_a_idptr(u8 r)
 {
 	u32 addr = external_ram_iaddr(m_dptr, 0xffff);
-	u8 byte = m_xdata.read_byte(addr);         //Grab 1 byte from External DATA memory pointed to by dptr
+	u8 byte = xdata_r(addr);         //Grab 1 byte from External DATA memory pointed to by dptr
 	acc_w(byte);                          //Store to ACC
 }
 
@@ -809,7 +809,7 @@ void mcs51_cpu_device::movx_a_idptr(u8 r)
 void mcs51_cpu_device::movx_a_ir(u8 r)
 {
 	u32 addr = external_ram_iaddr(r_reg(r), 0xff); //Grab address by reading location pointed to by R0 or R1
-	u8 byte = m_xdata.read_byte(addr);         //Grab 1 byte from External DATA memory pointed to by address
+	u8 byte = xdata_r(addr);         //Grab 1 byte from External DATA memory pointed to by address
 	acc_w(byte);                          //Store to ACC
 }
 
@@ -818,7 +818,7 @@ void mcs51_cpu_device::movx_a_ir(u8 r)
 void mcs51_cpu_device::movx_idptr_a(u8 r)
 {
 	u32 addr = external_ram_iaddr(m_dptr, 0xffff);
-	m_xdata.write_byte(addr, m_acc);                   //Store m_acc to External DATA memory address pointed to by DPTR
+	xdata_w(addr, m_acc);                   //Store m_acc to External DATA memory address pointed to by DPTR
 }
 
 //MOVX @R0/@R1,A                            /* 1: 1111 001i */
@@ -826,7 +826,7 @@ void mcs51_cpu_device::movx_idptr_a(u8 r)
 void mcs51_cpu_device::movx_ir_a(u8 r)
 {
 	u32 addr = external_ram_iaddr(r_reg(r), 0xff); //Grab address by reading location pointed to by R0 or R1
-	m_xdata.write_byte(addr, m_acc);                   //Store m_acc to External DATA memory address
+	xdata_w(addr, m_acc);                   //Store m_acc to External DATA memory address
 }
 
 //MUL AB                                    /* 1: 1010 0100 */
@@ -849,7 +849,7 @@ void mcs51_cpu_device::nop(u8 r)
 //ORL data addr, A                          /* 1: 0100 0010 */
 void mcs51_cpu_device::orl_mem_a(u8 r)
 {
-	u8 addr = m_program.read_byte(m_pc++);           //Grab data address
+	u8 addr = prog_r(m_pc++);           //Grab data address
 	u8 data = read_direct(addr);            //Grab data from data address
 	write_direct(addr, data | m_acc);               //Set data address value to it's value Logical OR with ACC
 }
@@ -857,8 +857,8 @@ void mcs51_cpu_device::orl_mem_a(u8 r)
 //ORL data addr, #data                      /* 1: 0100 0011 */
 void mcs51_cpu_device::orl_mem_byte(u8 r)
 {
-	u8 addr = m_program.read_byte(m_pc++);           //Grab data address
-	u8 data = m_program.read_byte(m_pc++);           //Grab data
+	u8 addr = prog_r(m_pc++);           //Grab data address
+	u8 data = prog_r(m_pc++);           //Grab data
 	u8 srcdata = read_direct(addr);         //Grab data from data address
 	write_direct(addr, srcdata | data);           //Set data address value to it's value Logical OR with Data
 }
@@ -866,14 +866,14 @@ void mcs51_cpu_device::orl_mem_byte(u8 r)
 //ORL A, #data                              /* 1: 0100 0100 */
 void mcs51_cpu_device::orl_a_byte(u8 r)
 {
-	u8 data = m_program.read_byte(m_pc++);           //Grab data
+	u8 data = prog_r(m_pc++);           //Grab data
 	acc_w(m_acc | data);                    //Set ACC to value of ACC Logical OR with Data
 }
 
 //ORL A, data addr                          /* 1: 0100 0101 */
 void mcs51_cpu_device::orl_a_mem(u8 r)
 {
-	u8 addr = m_program.read_byte(m_pc++);           //Grab data address
+	u8 addr = prog_r(m_pc++);           //Grab data address
 	u8 data = read_direct(addr);            //Grab data from data address
 	acc_w(m_acc | data);                    //Set ACC to value of ACC Logical OR with Data
 }
@@ -881,7 +881,7 @@ void mcs51_cpu_device::orl_a_mem(u8 r)
 //ORL A, @RO/@R1                            /* 1: 0100 011i */
 void mcs51_cpu_device::orl_a_ir(u8 r)
 {
-	u8 data = m_idata.read_byte(r_reg(r));       //Grab data from address R0 or R1 points to
+	u8 data = iram_r(r_reg(r));       //Grab data from address R0 or R1 points to
 	acc_w(m_acc | data);                    //Set ACC to value of ACC Logical OR with Data
 }
 
@@ -895,7 +895,7 @@ void mcs51_cpu_device::orl_a_r(u8 r)
 //ORL C, bit addr                           /* 1: 0111 0010 */
 void mcs51_cpu_device::orl_c_bitaddr(u8 r)
 {
-	u8 addr = m_program.read_byte(m_pc++);           //Grab bit address
+	u8 addr = prog_r(m_pc++);           //Grab bit address
 	u8 bit = bit_address_r(addr);              //Grab bit data from bit address
 	m_psw |= bit << 7;                 //Set Carry flag to Carry Flag Value Logical OR with Bit
 }
@@ -903,7 +903,7 @@ void mcs51_cpu_device::orl_c_bitaddr(u8 r)
 //ORL C, /bit addr                          /* 1: 1010 0000 */
 void mcs51_cpu_device::orl_c_nbitaddr(u8 r)
 {
-	u8 addr = m_program.read_byte(m_pc++);           //Grab bit address
+	u8 addr = prog_r(m_pc++);           //Grab bit address
 	u8 bit = bit_address_r(addr);              //Grab bit data from bit address
 	bit = (~bit & 1);                       //Complement bit
 	m_psw |= bit << 7;                      //Set Carry flag to Carry Flag Value Logical OR with Complemented Bit
@@ -912,17 +912,17 @@ void mcs51_cpu_device::orl_c_nbitaddr(u8 r)
 //POP data addr                             /* 1: 1101 0000 */
 void mcs51_cpu_device::pop(u8 r)
 {
-	u8 addr = m_program.read_byte(m_pc++);           //Grab data address
-	write_direct(addr, m_idata.read_byte(m_sp));              //Store to contents of data addr, data pointed to by Stack - m_idata.read_byte needed to access upper 128 bytes of stack
+	u8 addr = prog_r(m_pc++);           //Grab data address
+	write_direct(addr, iram_r(m_sp));              //Store to contents of data addr, data pointed to by Stack - m_idata.read_byte needed to access upper 128 bytes of stack
 	m_sp --;                                  //Decrement m_sp
 }
 
 //PUSH data addr                            /* 1: 1100 0000 */
 void mcs51_cpu_device::push(u8 r)
 {
-	u8 addr = m_program.read_byte(m_pc++);           //Grab data address
+	u8 addr = prog_r(m_pc++);           //Grab data address
 	m_sp ++;                 //Grab and Increment Stack Pointer
-	m_idata.write_byte(m_sp, read_direct(addr));           //Store to stack contents of data address
+	iram_w(m_sp, read_direct(addr));           //Store to stack contents of data address
 }
 
 //RET                                       /* 1: 0010 0010 */
@@ -986,21 +986,21 @@ void mcs51_cpu_device::setb_c(u8 r)
 //SETB bit addr                             /* 1: 1101 0010 */
 void mcs51_cpu_device::setb_bitaddr(u8 r)
 {
-	u8 addr = m_program.read_byte(m_pc++);           //Grab bit address
+	u8 addr = prog_r(m_pc++);           //Grab bit address
 	bit_address_w(addr, 1);                         //Set Bit at Bit Address
 }
 
 //SJMP code addr                            /* 1: 1000 0000 */
 void mcs51_cpu_device::sjmp(u8 r)
 {
-	s8 rel_addr = m_program.read_byte(m_pc++);        //Grab relative code address
+	s8 rel_addr = prog_r(m_pc++);        //Grab relative code address
 	m_pc = m_pc + rel_addr;                     //Update m_pc
 }
 
 //SUBB A, #data                             /* 1: 1001 0100 */
 void mcs51_cpu_device::subb_a_byte(u8 r)
 {
-	u8 data = m_program.read_byte(m_pc++);           //Grab data
+	u8 data = prog_r(m_pc++);           //Grab data
 	u8 result = m_acc - data - BIT(m_psw, PSW_CY);   //Subtract data & carry flag from accumulator
 	do_sub_flags(m_acc, data, BIT(m_psw, PSW_CY));        //Set Flags
 	acc_w(result);                            //Store 8 bit result of addition in ACC
@@ -1010,7 +1010,7 @@ void mcs51_cpu_device::subb_a_byte(u8 r)
 //SUBB A, data addr                         /* 1: 1001 0101 */
 void mcs51_cpu_device::subb_a_mem(u8 r)
 {
-	u8 addr = m_program.read_byte(m_pc++);           //Grab data address
+	u8 addr = prog_r(m_pc++);           //Grab data address
 	u8 data = read_direct(addr);            //Grab data from data address
 	u8 result = m_acc - data - BIT(m_psw, PSW_CY);   //Subtract data & carry flag from accumulator
 	do_sub_flags(m_acc, data, BIT(m_psw, PSW_CY));        //Set Flags
@@ -1020,7 +1020,7 @@ void mcs51_cpu_device::subb_a_mem(u8 r)
 //SUBB A, @R0/@R1                           /* 1: 1001 011i */
 void mcs51_cpu_device::subb_a_ir(u8 r)
 {
-	u8 data = m_idata.read_byte(r_reg(r));       //Grab data from memory pointed to by R0 or R1
+	u8 data = iram_r(r_reg(r));       //Grab data from memory pointed to by R0 or R1
 	u8 result = m_acc - data - BIT(m_psw, PSW_CY);   //Subtract data & carry flag from accumulator
 	do_sub_flags(m_acc, data, BIT(m_psw, PSW_CY));        //Set Flags
 	acc_w(result);                            //Store 8 bit result of addition in ACC
@@ -1047,7 +1047,7 @@ void mcs51_cpu_device::swap_a(u8 r)
 //XCH A, data addr                          /* 1: 1100 0101 */
 void mcs51_cpu_device::xch_a_mem(u8 r)
 {
-	u8 addr = m_program.read_byte(m_pc++);           //Grab data address
+	u8 addr = prog_r(m_pc++);           //Grab data address
 	u8 data = read_direct(addr);            //Grab data
 	u8 oldacc = m_acc;                   //Hold value of ACC
 	acc_w(data);                              //Sets m_acc to data
@@ -1057,10 +1057,10 @@ void mcs51_cpu_device::xch_a_mem(u8 r)
 //XCH A, @RO/@R1                            /* 1: 1100 011i */
 void mcs51_cpu_device::xch_a_ir(u8 r)
 {
-	u8 data = m_idata.read_byte(r_reg(r));       //Grab data pointed to by R0 or R1
+	u8 data = iram_r(r_reg(r));       //Grab data pointed to by R0 or R1
 	u8 oldacc = m_acc;                   //Hold value of ACC
 	acc_w(data);                              //Sets m_acc to data
-	m_idata.write_byte(r_reg(r), oldacc);                //Sets data address to old value of ACC
+	iram_w(r_reg(r), oldacc);                //Sets data address to old value of ACC
 }
 
 //XCH A, RO to R7                           /* 1: 1100 1rrr */
@@ -1076,15 +1076,15 @@ void mcs51_cpu_device::xch_a_r(u8 r)
 void mcs51_cpu_device::xchd_a_ir(u8 r)
 {
 	u8 acc = m_acc;
-	u8 ir_data = m_idata.read_byte(r_reg(r));            //Grab data pointed to by R0 or R1
+	u8 ir_data = iram_r(r_reg(r));            //Grab data pointed to by R0 or R1
 	acc_w((acc & 0xf0) | (ir_data & 0x0f)); //Set ACC to lower nibble of data pointed to by R0 or R1
-	m_idata.write_byte(r_reg(r), (ir_data & 0xf0) | (acc & 0x0f)); //Set data pointed to by R0 or R1 to lower nibble of ACC
+	iram_w(r_reg(r), (ir_data & 0xf0) | (acc & 0x0f)); //Set data pointed to by R0 or R1 to lower nibble of ACC
 }
 
 //XRL data addr, A                          /* 1: 0110 0010 */
 void mcs51_cpu_device::xrl_mem_a(u8 r)
 {
-	u8 addr = m_program.read_byte(m_pc++);           //Grab data address
+	u8 addr = prog_r(m_pc++);           //Grab data address
 	u8 data = read_direct(addr);            //Grab data from data address
 	write_direct(addr, data ^ m_acc);               //Set data address value to it's value Logical XOR with m_acc
 }
@@ -1092,8 +1092,8 @@ void mcs51_cpu_device::xrl_mem_a(u8 r)
 //XRL data addr, #data                      /* 1: 0110 0011 */
 void mcs51_cpu_device::xrl_mem_byte(u8 r)
 {
-	u8 addr = m_program.read_byte(m_pc++);           //Grab data address
-	u8 data = m_program.read_byte(m_pc++);           //Grab data
+	u8 addr = prog_r(m_pc++);           //Grab data address
+	u8 data = prog_r(m_pc++);           //Grab data
 	u8 srcdata = read_direct(addr);         //Grab data from data address
 	write_direct(addr, srcdata ^ data);           //Set data address value to it's value Logical XOR with Data
 }
@@ -1101,14 +1101,14 @@ void mcs51_cpu_device::xrl_mem_byte(u8 r)
 //XRL A, #data                              /* 1: 0110 0100 */
 void mcs51_cpu_device::xrl_a_byte(u8 r)
 {
-	u8 data = m_program.read_byte(m_pc++);           //Grab data
+	u8 data = prog_r(m_pc++);           //Grab data
 	acc_w(m_acc ^ data);                    //Set ACC to value of ACC Logical XOR with Data
 }
 
 //XRL A, data addr                          /* 1: 0110 0101 */
 void mcs51_cpu_device::xrl_a_mem(u8 r)
 {
-	u8 addr = m_program.read_byte(m_pc++);           //Grab data address
+	u8 addr = prog_r(m_pc++);           //Grab data address
 	u8 data = read_direct(addr);            //Grab data from data address
 	acc_w(m_acc ^ data);                    //Set ACC to value of ACC Logical XOR with Data
 }
@@ -1116,7 +1116,7 @@ void mcs51_cpu_device::xrl_a_mem(u8 r)
 //XRL A, @R0/@R1                            /* 1: 0110 011i */
 void mcs51_cpu_device::xrl_a_ir(u8 r)
 {
-	u8 data = m_idata.read_byte(r_reg(r));       //Grab data from address R0 or R1 points to
+	u8 data = iram_r(r_reg(r));       //Grab data from address R0 or R1 points to
 	acc_w(m_acc ^ data);                    //Set ACC to value of ACC Logical XOR with Data
 }
 

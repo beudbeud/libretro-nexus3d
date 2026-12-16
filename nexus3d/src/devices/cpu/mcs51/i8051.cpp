@@ -152,6 +152,73 @@ void mcs51_cpu_device::idata_map(address_map &map)
 	map(0x00, m_ram_mask).ram().share(m_internal_ram);
 }
 
+// The SFRs of sfr_map() called directly for the i8052 family (its map only
+// adds 0xc8-0xcd, which go through the address space as the rest).
+u8 mcs51_cpu_device::sfr_r(u8 r)
+{
+	if (m_fast_t2con)
+	{
+		switch (r)
+		{
+		case 0x80: return p0_r();
+		case 0x81: return m_sp;
+		case 0x82: return dptr_r(0);
+		case 0x83: return dptr_r(1);
+		case 0x87: return m_pcon;
+		case 0x88: return m_tcon;
+		case 0x89: return m_tmod;
+		case 0x8a: return m_tl0;
+		case 0x8b: return m_tl1;
+		case 0x8c: return m_th0;
+		case 0x8d: return m_th1;
+		case 0x90: return p1_r();
+		case 0x98: return m_scon;
+		case 0x99: return m_sbuf;
+		case 0xa0: return p2_r();
+		case 0xa8: return m_ie;
+		case 0xb0: return p3_r();
+		case 0xb8: return m_ip;
+		case 0xd0: return m_psw;
+		case 0xe0: return m_acc;
+		case 0xf0: return m_b;
+		}
+	}
+	return m_sfr.read_byte(r);
+}
+
+void mcs51_cpu_device::sfr_w(u8 r, u8 data)
+{
+	m_quiet = 0;
+	if (m_fast_t2con)
+	{
+		switch (r)
+		{
+		case 0x80: p0_w(data); return;
+		case 0x81: sp_w(data); return;
+		case 0x82: dptr_w(0, data); return;
+		case 0x83: dptr_w(1, data); return;
+		case 0x87: pcon_w(data); return;
+		case 0x88: tcon_w(data); return;
+		case 0x89: tmod_w(data); return;
+		case 0x8a: tl0_w(data); return;
+		case 0x8b: tl1_w(data); return;
+		case 0x8c: th0_w(data); return;
+		case 0x8d: th1_w(data); return;
+		case 0x90: p1_w(data); return;
+		case 0x98: scon_w(data); return;
+		case 0x99: sbuf_w(data); return;
+		case 0xa0: p2_w(data); return;
+		case 0xa8: ie_w(data); return;
+		case 0xb0: p3_w(data); return;
+		case 0xb8: ip_w(data); return;
+		case 0xd0: psw_w(data); return;
+		case 0xe0: acc_w(data); return;
+		case 0xf0: b_w(data); return;
+		}
+	}
+	m_sfr.write_byte(r, data);
+}
+
 u8 mcs51_cpu_device::psw_r()
 {
 	return m_psw;
@@ -959,7 +1026,10 @@ void mcs51_cpu_device::check_irqs()
 	// Abort if all interrupts disabled or none pending
 	u8 int_mask = BIT(m_ie, IE_A) ? m_ie : 0x00;
 
-	irqs_complete_and_mask(ints, int_mask);
+	if (m_fast_t2con)
+		ints = (ints | ((BIT(*m_fast_t2con, 7) | BIT(*m_fast_t2con, 6)) << 5)) & int_mask; // i8052_device::irqs_complete_and_mask
+	else
+		irqs_complete_and_mask(ints, int_mask);
 
 	if (!ints)
 		return;
@@ -1004,6 +1074,8 @@ void mcs51_cpu_device::check_irqs()
 			m_pc = m_ppc + 3;
 		standard_irq_callback(1, m_pc);
 	}
+
+	m_quiet = 0;
 
 	// Save current pc to stack, set pc to new interrupt vector
 	push_pc();
@@ -1052,19 +1124,226 @@ void mcs51_cpu_device::check_irqs()
 	}
 }
 
+void mcs51_cpu_device::burn_one()
+{
+	m_quiet = 0;
+	m_icount--;
+
+	// update timers
+	update_timer_t0(1);
+	update_timer_t1(1);
+	update_timer_t2(1);
+
+	// check and update status of serial port
+	transmit_receive(0);
+}
+
 void mcs51_cpu_device::burn_cycles(int cycles)
 {
-	while (cycles--)
+	while (cycles > 0)
 	{
-		m_icount--;
+		if (!m_quiet)
+			m_quiet = quiet_cycles(0x40000000);
+		if (m_quiet)
+		{
+			int const n = std::min(m_quiet, cycles);
+			advance_quiet(n);
+			m_quiet -= n;
+			cycles -= n;
+		}
+		else
+		{
+			burn_one();
+			cycles--;
+		}
+	}
+}
 
-		// update timers
-		update_timer_t0(1);
-		update_timer_t1(1);
-		update_timer_t2(1);
+// Number of coming cycles (at most limit) in which burn_one() would only
+// advance counters: no timer flag raised, no serial bit sent or sampled to
+// any effect, no port access. 0 if the next cycle has to run burn_one().
+// Covers the i8052 with timer 2 stopped and the UART in mode 1 clocked by
+// timer 1, the configuration of the QS1000 firmwares.
+int mcs51_cpu_device::quiet_cycles(int limit)
+{
+	if (!m_fast_t2con || (*m_fast_t2con & 0x34) || (m_scon & 0xc0) != 0x40 || (m_tmod & 3) == 3)
+		return 0;
 
-		// check and update status of serial port
-		transmit_receive(0);
+	int quiet = limit;
+	if (BIT(m_tcon, TCON_TR0))
+	{
+		if (BIT(m_tmod, TMOD_CT0) || (BIT(m_tmod, TMOD_GATE0) && !BIT(m_tcon, TCON_IE0)))
+			return 0;
+		int const mode = m_tmod & 3;
+		int const left = mode == 0 ? 0x2000 - ((m_th0 << 5) | (m_tl0 & 0x1f)) : mode == 1 ? 0x10000 - ((m_th0 << 8) | m_tl0) : 0x100 - m_tl0;
+		quiet = std::min(quiet, left - 1);
+	}
+
+	if (BIT(m_tcon, TCON_TR1))
+	{
+		if (BIT(m_tmod, TMOD_CT1) || (BIT(m_tmod, TMOD_GATE1) && !BIT(m_tcon, TCON_IE1)))
+			return 0;
+		int const mode = (m_tmod >> 4) & 3;
+		if (mode == 2)
+		{
+			int const first = 0x100 - m_tl1;
+			if (!BIT(m_tcon, TCON_TF1))
+				quiet = std::min(quiet, first - 1);
+			else
+			{
+				// overflow at which the UART clocks reach 16 (they tick on every
+				// overflow with SMOD, on every other one without)
+				int const period = 0x100 - m_th1;
+				auto const at_tick = [this, first, period] (int n)
+				{
+					int const ovf = BIT(m_pcon, PCON_SMOD) ? n : m_uart.smod_div ? 2 * n - 1 : 2 * n;
+					return first + (ovf - 1) * period;
+				};
+				if (m_uart.txbit != SIO_IDLE || !m_uart.txd)
+					quiet = std::min(quiet, at_tick(16 - m_uart.tx_clk) - 1);
+				if (BIT(m_scon, SCON_REN) && m_uart.rxbit >= SIO_START)
+					quiet = std::min(quiet, at_tick(16 - m_uart.rx_clk) - 1);
+			}
+		}
+		else if (mode != 3)
+		{
+			int const left = mode == 0 ? 0x2000 - ((m_th1 << 5) | (m_tl1 & 0x1f)) : 0x10000 - ((m_th1 << 8) | m_tl1);
+			quiet = std::min(quiet, left - 1);
+		}
+	}
+
+	// idle receiver: samples RxD every cycle, waiting for high then low
+	if (BIT(m_scon, SCON_REN) && m_uart.rxbit < SIO_START)
+	{
+		if (!m_rxd_probe)
+			return 0;
+		if (!m_rxq_valid || m_icount <= m_rxq_icount)
+		{
+			attotime next;
+			m_rxq_level = m_rxd_probe(next);
+			m_rxq_icount = rxd_change_icount(next);
+			m_rxq_valid = true;
+		}
+		if (m_rxq_level != (m_uart.rxbit == SIO_START_LE))
+			return 0;
+		quiet = std::min(quiet, m_icount - m_rxq_icount - 1);
+	}
+	return std::max(quiet, 0);
+}
+
+// m_icount at the latest sample that sees time when (samples are taken
+// after m_icount is decremented)
+int mcs51_cpu_device::rxd_change_icount(const attotime &when)
+{
+	int const far = m_icount - 0x10000000;
+	if (when.is_never())
+		return far;
+	attotime const now = local_time();
+	if (when <= now)
+		return m_icount;
+	u64 const est = attotime_to_cycles(when - now);
+	if (est >= 0x10000000)
+		return far;
+	int const saved = m_icount;
+	auto const time_at = [this] (int icount) { m_icount = icount; return local_time(); };
+	int v = saved - int(est);
+	while (time_at(v) < when)
+		v--;
+	while (v + 1 < saved && time_at(v + 1) >= when)
+		v++;
+	m_icount = saved;
+	return v;
+}
+
+// What cycles burn_one() calls would do over a span quiet_cycles() allowed.
+void mcs51_cpu_device::advance_quiet(int cycles)
+{
+	m_icount -= cycles;
+
+	if (BIT(m_tcon, TCON_TR0))
+	{
+		m_t0_cnt = 0;
+		u32 count;
+		switch (m_tmod & 3)
+		{
+		case 0:
+			count = ((m_th0 << 5) | (m_tl0 & 0x1f)) + cycles;
+			m_th0 = count >> 5;
+			m_tl0 = count & 0x1f;
+			break;
+		case 1:
+			count = ((m_th0 << 8) | m_tl0) + cycles;
+			m_th0 = count >> 8;
+			m_tl0 = count;
+			break;
+		default:
+			m_tl0 += cycles;
+			break;
+		}
+	}
+
+	if (BIT(m_tcon, TCON_TR1))
+	{
+		m_t1_cnt = 0;
+		u32 count;
+		switch ((m_tmod >> 4) & 3)
+		{
+		case 0:
+			count = ((m_th1 << 5) | (m_tl1 & 0x1f)) + cycles;
+			m_th1 = count >> 5;
+			m_tl1 = count & 0x1f;
+			break;
+		case 1:
+			count = ((m_th1 << 8) | m_tl1) + cycles;
+			m_th1 = count >> 8;
+			m_tl1 = count;
+			break;
+		case 2:
+			count = m_tl1 + cycles;
+			if (count < 0x100)
+				m_tl1 = count;
+			else
+			{
+				u32 const period = 0x100 - m_th1;
+				u32 const over = count - 0x100;
+				u32 const overflows = 1 + over / period;
+				m_tl1 = m_th1 + over % period;
+				u32 ticks;
+				if (BIT(m_pcon, PCON_SMOD))
+				{
+					ticks = overflows;
+					m_uart.smod_div = 0;
+				}
+				else
+				{
+					ticks = (overflows + m_uart.smod_div) / 2;
+					m_uart.smod_div = (m_uart.smod_div + overflows) & 1;
+				}
+				m_uart.tx_clk = (m_uart.tx_clk + ticks) & 0x0f;
+				m_uart.rx_clk = (m_uart.rx_clk + ticks) & 0x0f;
+			}
+			break;
+		}
+	}
+}
+
+// sjmp $ with no interrupt to take: the next turns only burn 2 cycles each
+// until something happens or the slice ends.
+void mcs51_cpu_device::skip_idle_loop()
+{
+	if (m_has_pd)
+		return;
+	u8 ints = (BIT(m_tcon, TCON_IE0) | (BIT(m_tcon, TCON_TF0) << 1) | (BIT(m_tcon, TCON_IE1) << 2) | (BIT(m_tcon, TCON_TF1) << 3) | ((BIT(m_scon, SCON_RI) | BIT(m_scon, SCON_TI)) << 4));
+	irqs_complete_and_mask(ints, BIT(m_ie, IE_A) ? m_ie : 0x00);
+	if (ints)
+		return;
+	if (!m_quiet)
+		m_quiet = quiet_cycles(0x40000000);
+	int const turns = std::min(m_quiet / 2, (m_icount + 1) / 2);
+	if (turns > 0)
+	{
+		advance_quiet(2 * turns);
+		m_quiet -= 2 * turns;
 	}
 }
 
@@ -1140,6 +1419,7 @@ void mcs51_cpu_device::execute_set_input(int irqline, int state)
 	 * for at least one cycle (12 states)
 	 *
 	 */
+	m_quiet = 0;
 	u32 new_state = (m_last_line_state & ~(1 << irqline)) | ((state != CLEAR_LINE) << irqline);
 
 	// detect 0->1 transitions
@@ -1154,8 +1434,27 @@ void mcs51_cpu_device::handle_ta_window()
 }
 
 // Execute cycles
+void mcs51_cpu_device::find_direct_memory()
+{
+	m_direct_checked = true;
+	address_space &prog = space(AS_PROGRAM);
+	m_prog_base = static_cast<const u8 *>(prog.get_read_ptr(0));
+	if (m_prog_base)
+		while (m_prog_end < 0xffff && prog.get_read_ptr(m_prog_end + 1) == m_prog_base + m_prog_end + 1)
+			m_prog_end++;
+	address_space &xdata = space(AS_DATA);
+	m_xram_base = static_cast<u8 *>(xdata.get_write_ptr(0));
+	if (m_xram_base)
+		while (m_xram_end < 0xffff && xdata.get_read_ptr(m_xram_end + 1) == m_xram_base + m_xram_end + 1 && xdata.get_write_ptr(m_xram_end + 1) == m_xram_base + m_xram_end + 1)
+			m_xram_end++;
+}
+
 void mcs51_cpu_device::execute_run()
 {
+	if (!m_direct_checked)
+		find_direct_memory();
+	m_rxq_valid = false;
+	m_quiet = 0;
 	do
 	{
 		// check interrupts
@@ -1174,7 +1473,7 @@ void mcs51_cpu_device::execute_run()
 		{
 			m_ppc = m_pc;
 			debugger_instruction_hook(m_pc);
-			u8 op = m_program.read_byte(m_pc++);
+			u8 op = prog_r(m_pc++);
 
 			m_inst_cycles += mcs51_cycles[op];
 			execute_op(op);
@@ -1188,6 +1487,9 @@ void mcs51_cpu_device::execute_run()
 		handle_ta_window();
 
 		m_inst_cycles = 0;
+
+		if (m_last_op == 0x80 && m_pc == m_ppc && m_icount > 0)
+			skip_idle_loop();
 
 	} while (m_icount > 0);
 }
