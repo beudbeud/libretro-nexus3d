@@ -1,7 +1,8 @@
 # libretro-nexus3d
 
 A standalone libretro core for the Examu **Nexus 3D** arcade board, built from a
-subset of MAME 0.289. It runs **Arcana Heart Full** (`acheartf`).
+subset of MAME 0.289. It runs **Arcana Heart** (`acheart`) and **Arcana Heart Full**
+(`acheartf`), the only two known games on this board.
 
 It runs on Linux x86-64 and aarch64 (GL 3.3 or GLES 3.0).
 
@@ -10,26 +11,34 @@ It runs on Linux x86-64 and aarch64 (GL 3.3 or GLES 3.0).
 | Part | State |
 |---|---|
 | `acheartf` | Playable from boot to the end of a match |
-| `acheart` | Not tested |
+| `acheart` | Playable, less tested than `acheartf` |
 | Video | Hardware renderer (GL 3.3 / GLES 3.0), software fallback |
 | Sound effects and voices | Emulated (QS1000 #1) |
 | Music | Emulated with the optional ROMs, or played through a General MIDI SoundFont |
 | Save states | Supported |
 
-Speed on a Raspberry Pi 5 with the hardware renderer: 105 to 170 fps, so well above real time.
+Known issues:
+
+- The test mode shows a black screen for about two and a half minutes before the input test.
+- Instrument envelopes, filters and effects of the QS1000 are not emulated, so the music
+  does not sound exactly like the arcade board.
+- Some purple effects show small black holes.
+
+Speed on a Raspberry Pi 5 with the hardware renderer: 105 to 170 fps (the game runs at 60).
 
 ## ROMs
 
-Use a MAME 0.289 compatible `acheartf.zip`. **The file must be named `acheartf.zip`**:
+Use the MAME 0.289 sets. **The files must be named `acheart.zip` and `acheartf.zip`**:
 the core recognises the game by the zip name.
 
 ### Music
 
-The board plays its music on a second QS1000 that runs a MIDI player. MAME has no dump
-of the board's own music chip ROMs, so the core offers two options:
+The board plays its music on a second QS1000, whose internal program has not been dumped.
+The core offers two options:
 
-1. **Emulated (faithful).** Add these two files, taken from other QS1000 sets such as
-   `hidnctch`, to `acheartf.zip`:
+1. **Emulated (closest to the board).** Other QS1000 games carry a compatible MIDI player
+   and the same instrument ROM. Take them from a set such as `hidnctch` (`hc_u107.bin` and
+   `qs1001a.u96`), rename them as below and add them to the game's zip:
 
    | File in the zip | Size | CRC32 |
    |---|---|---|
@@ -44,10 +53,21 @@ of the board's own music chip ROMs, so the core offers two options:
    <libretro system directory>/nexus3d/gm.sf2
    ```
 
-   Small 1990s-style banks such as TimGM6mb come closest to the original sound.
-   The music then plays the right notes, but not with the arcade board's sound.
+   The music then plays the right notes, but not with the arcade board's sound. TimGM6mb
+   and GeneralUser GS have been tested; the music level is set for TimGM6mb.
 
 If neither is available, the game runs without music.
+
+## Controls
+
+| RetroPad | Cabinet |
+|---|---|
+| D-pad | Joystick |
+| B, A, Y, X | Buttons 1, 2, 3, 4 |
+| Start | Start |
+| Select | Coin |
+| R3 (player 1) | Test |
+| L3 (player 1) | Service |
 
 ## Core options
 
@@ -62,15 +82,17 @@ cmake -S . -B build-release -DCMAKE_BUILD_TYPE=Release
 cmake --build build-release -j
 ```
 
-The core is built at `build-release/libretro/nexus3d_libretro.so`. It needs zlib and zstd.
+The core is built at `build-release/libretro/nexus3d_libretro.so`. It needs a C++20
+compiler, CMake 3.20 or later, zlib and zstd.
 
 ## Test harness
 
 `test/test_nexus3d` runs the core without a frontend. It prints a frame hash, the audio
-level and the fps every 60 frames:
+level and the fps every 60 frames. Set `N3D_SAVEDIR` to a new empty directory for each run
+so that runs can be compared:
 
 ```sh
-build-release/test/test_nexus3d build-release/libretro/nexus3d_libretro.so acheartf.zip 3600
+N3D_SAVEDIR=$(mktemp -d) build-release/test/test_nexus3d build-release/libretro/nexus3d_libretro.so acheartf.zip 3600
 ```
 
 Useful environment variables:
@@ -79,6 +101,9 @@ Useful environment variables:
 |---|---|
 | `N3D_RENDERER=software` | Use the software renderer, for frame hashes that can be compared between runs |
 | `N3D_TEST_GL=1 N3D_TEST_READBACK=shots` | Use the GL renderer, and read frames back only for screenshots |
+| `N3D_PRESS=<script>` | Scripted inputs (format in `test/test_nexus3d.c`) |
+| `N3D_FRAMELOG=<file>` | Write the hash of every frame, to check the animation cadence |
+| `N3D_SAVE_AT=<frame>`, `N3D_LOAD_AT=<frame>` | Save, then load, a state at these frames |
 | `N3D_WAV=<file>` | Write the audio to a WAV file |
 | `N3D_SF2=<file>` | Use this SoundFont instead of the one in the system directory |
 | `N3D_ARMINTERP=1` | Use the ARM interpreter instead of the JIT |
