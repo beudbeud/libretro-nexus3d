@@ -326,6 +326,7 @@ int main(int argc, char** argv)
   SYM(retro_serialize)
   SYM(retro_unserialize)
 
+  setenv("N3D_RTC", "20260101120000", 0);   // the game reads the clock: same date for every run
   gGlWanted = getenv("N3D_TEST_GL") != NULL;
   int const readbackShotsOnly = getenv("N3D_TEST_READBACK") != NULL && strcmp(getenv("N3D_TEST_READBACK"), "shots") == 0;
   p_retro_set_environment(Environment);

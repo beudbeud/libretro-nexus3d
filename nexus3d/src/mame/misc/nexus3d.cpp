@@ -36,6 +36,7 @@
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
+#include <ctime>
 #include <map>
 
 // Cabinet inputs, set by the front end once a frame. Per player: bits 0-7 are
@@ -209,6 +210,7 @@ private:
 
 	uint16_t i2c_r(offs_t offset);
 	void i2c_w(offs_t offset, uint16_t data);
+	uint8_t rtc_r(uint8_t reg);
 	uint16_t m_i2c[4] = { };     // IICCON, IICSTAT, IICADD, IICDS
 	uint8_t m_i2c_dev = 0;       // slave of the current transfer
 	uint32_t m_i2c_count = 0;    // bytes sent since the start
@@ -334,7 +336,41 @@ uint16_t nexus3d_state::gpio15_in_r()
 
 // I2C master in the Samsung IIC layout (the game's driver is at 0x92e00).
 // On the bus: a 24C16 at 0xa0-0xae (settings, coin and play counters) and a
-// clock at 0xd0, whose writes are dropped and reads answer 0.
+// DS1307-like clock at 0xd0 (read at 0x933a8, set at 0x931cc). The clock
+// follows the host's, so the writes are dropped.
+uint8_t nexus3d_state::rtc_r(uint8_t reg)
+{
+	// N3D_RTC=YYYYMMDDhhmmss: a fixed start time, for runs that can be compared
+	static time_t const fixed = []() -> time_t {
+		std::tm t{};
+		char const *const e = std::getenv("N3D_RTC");
+		if (!e || std::sscanf(e, "%4d%2d%2d%2d%2d%2d", &t.tm_year, &t.tm_mon, &t.tm_mday, &t.tm_hour, &t.tm_min, &t.tm_sec) != 6)
+			return 0;
+		t.tm_year -= 1900;
+		t.tm_mon--;
+		t.tm_isdst = -1;
+		return std::mktime(&t);
+	}();
+	system_time now;
+	if (fixed)
+		now.set(fixed + machine().time().seconds());
+	else
+		machine().current_datetime(now);
+	system_time::full_time const &t = now.local_time;
+	auto const bcd = [](int v) -> uint8_t { return (v / 10) << 4 | v % 10; };
+	switch (reg)
+	{
+	case 0: return bcd(t.second);
+	case 1: return bcd(t.minute);
+	case 2: return bcd(t.hour);
+	case 3: return t.weekday + 1;
+	case 4: return bcd(t.mday);
+	case 5: return bcd(t.month + 1);
+	case 6: return bcd(t.year % 100);
+	default: return 0;
+	}
+}
+
 uint16_t nexus3d_state::i2c_r(offs_t offset)
 {
 	return m_i2c[offset & 3];
@@ -364,7 +400,7 @@ void nexus3d_state::i2c_w(offs_t offset, uint16_t data)
 				m_i2c_skip = false;
 			else
 			{
-				m_i2c[3] = eeprom ? m_eeprom[m_i2c_addr] : 0;
+				m_i2c[3] = eeprom ? m_eeprom[m_i2c_addr] : (m_i2c_dev & 0xfe) == 0xd0 ? rtc_r(m_i2c_addr) : 0;
 				m_i2c_addr = (m_i2c_addr + 1) & 0x7ff;
 			}
 			data |= 0x10;
@@ -1471,6 +1507,7 @@ void nexus3d_state::nexus3d(machine_config &config)
 	PALETTE(config, "palette", palette_device::RGB_565);
 
 	SAMSUNG_K9F2G08U0M(config, m_nand);
+	m_nand->nvram_enable_backup(false);   // never programmed: a 276 MB copy of the ROM otherwise
 
 	SPEAKER(config, "speaker", 2).front();
 	// x3: the chips' full scale leaves the mix peaking near -14 dBFS (worst

@@ -19,7 +19,6 @@ It runs on Linux x86-64 and aarch64 (GL 3.3 or GLES 3.0).
 
 Known issues:
 
-- The real-time clock is not emulated: the clock setting always starts from 2000/00/00.
 - Instrument envelopes, filters and effects of the QS1000 are not emulated, so the music
   does not sound exactly like the arcade board.
 - Some purple effects show small black holes.
@@ -76,6 +75,7 @@ Press Test (R3) to open it. Move with the joystick, press button 1 to edit a val
 turns yellow), change it with the joystick and press button 1 again. The menu sets free
 play, difficulty, round time and the music and effects volumes. After "SAVE & EXIT" the
 game asks for a power cycle: close the game and start it again. The settings are kept.
+The clock follows the host's; setting it in the menu has no effect.
 
 ## Core options
 
@@ -114,6 +114,7 @@ Useful environment variables:
 | `N3D_SAVE_AT=<frame>`, `N3D_LOAD_AT=<frame>` | Save, then load, a state at these frames |
 | `N3D_WAV=<file>` | Write the audio to a WAV file |
 | `N3D_SF2=<file>` | Use this SoundFont instead of the one in the system directory |
+| `N3D_RTC=<YYYYMMDDhhmmss>` | Start date of the clock (fixed by default in the harness) |
 | `N3D_ARMINTERP=1` | Use the ARM interpreter instead of the JIT |
 | `N3D_ARMJIT_EXACT=1` | Run the JIT in exact mode |
 
