@@ -1517,14 +1517,14 @@ void nexus3d_state::nexus3d(machine_config &config)
 	m_nand->nvram_enable_backup(false);   // never programmed: a 276 MB copy of the ROM otherwise
 
 	SPEAKER(config, "speaker", 2).front();
-	// x3: the chips' full scale leaves the mix peaking near -14 dBFS (worst
-	// case seen with music and effects together: about 7200 before the gain)
+	// x5.2: the chips' full scale leaves the mix peaking near -14 dBFS (worst
+	// case seen with music and effects together: about 3300 before the gain)
 	QS1000(config, m_qs1000, 24_MHz_XTAL);
 	m_qs1000->set_external_rom(true);
 	m_qs1000->p1_out().set(FUNC(nexus3d_state::qs1000_p1_w));
 	m_qs1000->p3_out().set(FUNC(nexus3d_state::qs1000_p3_w));
-	m_qs1000->add_route(0, "speaker", 3.0, 0);
-	m_qs1000->add_route(1, "speaker", 3.0, 1);
+	m_qs1000->add_route(0, "speaker", 5.2, 0);
+	m_qs1000->add_route(1, "speaker", 5.2, 1);
 
 	// The real board's second QS1000 runs its undumped internal GM firmware.
 	// u107 with P1.0 high (as on Eolith boards) takes its instrument tables
@@ -1533,10 +1533,9 @@ void nexus3d_state::nexus3d(machine_config &config)
 	m_qs1000b->set_external_rom(true);
 	m_qs1000b->p1_in().set_constant(0x01);
 	m_qs1000b->p3_in().set(FUNC(nexus3d_state::qs1000b_p3_r));
-	// 14.6: 1.5 before the velocity was applied, times the music level it
-	// took away (u107 plays these songs at velocity registers 04-11 of 7f)
-	m_qs1000b->add_route(0, "speaker", 14.6, 0);
-	m_qs1000b->add_route(1, "speaker", 14.6, 1);
+	// x19.3: u107 plays these songs at velocity registers 04-11 of 7f
+	m_qs1000b->add_route(0, "speaker", 19.3, 0);
+	m_qs1000b->add_route(1, "speaker", 19.3, 1);
 
 	// 0.38: the music level of the emulated path over attract and a fight
 	// (TimGM6mb; other SoundFonts differ by a few dB)

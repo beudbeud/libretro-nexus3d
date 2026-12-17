@@ -14,7 +14,6 @@
 #pragma once
 
 #include "cpu/mcs51/i8052.h"
-#include "sound/okiadpcm.h"
 #include "dirom.h"
 
 //**************************************************************************
@@ -87,7 +86,6 @@ private:
 		QS1000_KEYON   = 1,
 		QS1000_PLAYING = 2,
 		QS1000_ADPCM   = 4,
-		QS1000_LOOP    = 8,
 		QS1000_RELEASE = 16
 	};
 
@@ -118,27 +116,37 @@ private:
 	struct qs1000_channel
 	{
 		uint32_t          m_acc;
-		int32_t           m_adpcm_signal;
-		uint32_t          m_start;
-		uint32_t          m_addr;
-		uint32_t          m_adpcm_addr;
+		uint32_t          m_addr;         // next source sample to fetch (counts nibbles in ADPCM)
 		uint32_t          m_loop_start;
-		uint32_t          m_loop_end;
+		uint32_t          m_loop_end;     // exclusive
 		uint16_t          m_freq;
 		uint16_t          m_flags;
 		uint8_t           m_level;
-		float             m_env;      // 1, then decays from the key off
+		uint8_t           m_format;       // PCM reconstruction filter (descriptor byte 8 bits 4-5)
+
+		float             m_s0, m_s1;     // the two samples being interpolated, 16-bit scale
+
+		int32_t           m_adpcm_signal;
+		int32_t           m_adpcm_step;
+		int32_t           m_adpcm_loop_signal;
+		int32_t           m_adpcm_loop_step;
+
+		uint16_t          m_env_addr;     // next level of the envelope curve
+		uint32_t          m_env_period;   // source samples per level
+		uint32_t          m_env_count;
+		uint8_t           m_env_level;
+		float             m_release;      // 1 until the key off, then ramps down to 0
+		float             m_release_step; // per output sample
 
 		uint8_t           m_regs[16]; // FIXME
-
-		oki_adpcm_state m_adpcm;
 	};
 
 	qs1000_channel                  m_channels[QS1000_CHANNELS];
 
-	// one release step on a voice; false once it has faded out
-	bool release(qs1000_channel &chan, int32_t &sample);
-	float                           m_release_k = 1.0f;   // per output sample
+	// fetch and decode the next source sample; false once the voice has ended
+	bool advance(qs1000_channel &chan);
+
+	float                           m_expand[256];        // companded PCM byte to linear
 };
 
 

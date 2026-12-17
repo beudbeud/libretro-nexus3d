@@ -19,8 +19,8 @@ It runs on Linux x86-64 and aarch64 (GL 3.3 or GLES 3.0).
 
 Known issues:
 
-- Instrument envelopes, filters and effects of the QS1000 are not emulated, so the music
-  does not sound exactly like the arcade board.
+- The per-note filter and the vibrato of the QS1000 are not emulated, so the music does not
+  sound exactly like the arcade board.
 
 Speed on a Raspberry Pi 5 with the hardware renderer: about 245 fps on average, 100 at the
 lowest (the game runs at 60).
