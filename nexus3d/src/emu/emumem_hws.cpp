@@ -86,33 +86,9 @@ template<int Width, int AddrShift> handler_entry_write_before_time<Width, AddrSh
 
 
 
-template class handler_entry_read_before_time<0,  1>;
 template class handler_entry_read_before_time<0,  0>;
-template class handler_entry_read_before_time<1,  3>;
-template class handler_entry_read_before_time<1,  0>;
-template class handler_entry_read_before_time<1, -1>;
-template class handler_entry_read_before_time<2,  3>;
-template class handler_entry_read_before_time<2,  0>;
-template class handler_entry_read_before_time<2, -1>;
-template class handler_entry_read_before_time<2, -2>;
-template class handler_entry_read_before_time<3,  0>;
-template class handler_entry_read_before_time<3, -1>;
-template class handler_entry_read_before_time<3, -2>;
-template class handler_entry_read_before_time<3, -3>;
 
-template class handler_entry_write_before_time<0,  1>;
 template class handler_entry_write_before_time<0,  0>;
-template class handler_entry_write_before_time<1,  3>;
-template class handler_entry_write_before_time<1,  0>;
-template class handler_entry_write_before_time<1, -1>;
-template class handler_entry_write_before_time<2,  3>;
-template class handler_entry_write_before_time<2,  0>;
-template class handler_entry_write_before_time<2, -1>;
-template class handler_entry_write_before_time<2, -2>;
-template class handler_entry_write_before_time<3,  0>;
-template class handler_entry_write_before_time<3, -1>;
-template class handler_entry_write_before_time<3, -2>;
-template class handler_entry_write_before_time<3, -3>;
 
 
 
@@ -185,33 +161,9 @@ template<int Width, int AddrShift> handler_entry_write_before_delay<Width, AddrS
 
 
 
-template class handler_entry_read_before_delay<0,  1>;
 template class handler_entry_read_before_delay<0,  0>;
-template class handler_entry_read_before_delay<1,  3>;
-template class handler_entry_read_before_delay<1,  0>;
-template class handler_entry_read_before_delay<1, -1>;
-template class handler_entry_read_before_delay<2,  3>;
-template class handler_entry_read_before_delay<2,  0>;
-template class handler_entry_read_before_delay<2, -1>;
-template class handler_entry_read_before_delay<2, -2>;
-template class handler_entry_read_before_delay<3,  0>;
-template class handler_entry_read_before_delay<3, -1>;
-template class handler_entry_read_before_delay<3, -2>;
-template class handler_entry_read_before_delay<3, -3>;
 
-template class handler_entry_write_before_delay<0,  1>;
 template class handler_entry_write_before_delay<0,  0>;
-template class handler_entry_write_before_delay<1,  3>;
-template class handler_entry_write_before_delay<1,  0>;
-template class handler_entry_write_before_delay<1, -1>;
-template class handler_entry_write_before_delay<2,  3>;
-template class handler_entry_write_before_delay<2,  0>;
-template class handler_entry_write_before_delay<2, -1>;
-template class handler_entry_write_before_delay<2, -2>;
-template class handler_entry_write_before_delay<3,  0>;
-template class handler_entry_write_before_delay<3, -1>;
-template class handler_entry_write_before_delay<3, -2>;
-template class handler_entry_write_before_delay<3, -3>;
 
 
 
@@ -282,30 +234,6 @@ template<int Width, int AddrShift> handler_entry_write_after_delay<Width, AddrSh
 
 
 
-template class handler_entry_read_after_delay<0,  1>;
 template class handler_entry_read_after_delay<0,  0>;
-template class handler_entry_read_after_delay<1,  3>;
-template class handler_entry_read_after_delay<1,  0>;
-template class handler_entry_read_after_delay<1, -1>;
-template class handler_entry_read_after_delay<2,  3>;
-template class handler_entry_read_after_delay<2,  0>;
-template class handler_entry_read_after_delay<2, -1>;
-template class handler_entry_read_after_delay<2, -2>;
-template class handler_entry_read_after_delay<3,  0>;
-template class handler_entry_read_after_delay<3, -1>;
-template class handler_entry_read_after_delay<3, -2>;
-template class handler_entry_read_after_delay<3, -3>;
 
-template class handler_entry_write_after_delay<0,  1>;
 template class handler_entry_write_after_delay<0,  0>;
-template class handler_entry_write_after_delay<1,  3>;
-template class handler_entry_write_after_delay<1,  0>;
-template class handler_entry_write_after_delay<1, -1>;
-template class handler_entry_write_after_delay<2,  3>;
-template class handler_entry_write_after_delay<2,  0>;
-template class handler_entry_write_after_delay<2, -1>;
-template class handler_entry_write_after_delay<2, -2>;
-template class handler_entry_write_after_delay<3,  0>;
-template class handler_entry_write_after_delay<3, -1>;
-template class handler_entry_write_after_delay<3, -2>;
-template class handler_entry_write_after_delay<3, -3>;

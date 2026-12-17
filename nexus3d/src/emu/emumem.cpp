@@ -242,33 +242,9 @@ template<int Width, int AddrShift> void handler_entry_write<Width, AddrShift>::i
 	fatalerror("init_handlers called on non-view class\n");
 }
 
-template class handler_entry_read<0,  1>;
 template class handler_entry_read<0,  0>;
-template class handler_entry_read<1,  3>;
-template class handler_entry_read<1,  0>;
-template class handler_entry_read<1, -1>;
-template class handler_entry_read<2,  3>;
-template class handler_entry_read<2,  0>;
-template class handler_entry_read<2, -1>;
-template class handler_entry_read<2, -2>;
-template class handler_entry_read<3,  0>;
-template class handler_entry_read<3, -1>;
-template class handler_entry_read<3, -2>;
-template class handler_entry_read<3, -3>;
 
-template class handler_entry_write<0,  1>;
 template class handler_entry_write<0,  0>;
-template class handler_entry_write<1,  3>;
-template class handler_entry_write<1,  0>;
-template class handler_entry_write<1, -1>;
-template class handler_entry_write<2,  3>;
-template class handler_entry_write<2,  0>;
-template class handler_entry_write<2, -1>;
-template class handler_entry_write<2, -2>;
-template class handler_entry_write<3,  0>;
-template class handler_entry_write<3, -1>;
-template class handler_entry_write<3, -2>;
-template class handler_entry_write<3, -3>;
 
 //**************************************************************************
 //  MEMORY MANAGER
