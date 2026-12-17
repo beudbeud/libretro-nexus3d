@@ -111,6 +111,7 @@ Useful environment variables:
 | `N3D_PRESS=<script>` | Scripted inputs (format in `test/test_nexus3d.c`) |
 | `N3D_FRAMELOG=<file>` | Write the hash of every frame, to check the animation cadence |
 | `N3D_SAVE_AT=<frame>`, `N3D_LOAD_AT=<frame>` | Save, then load, a state at these frames |
+| `N3D_STATE=<file>` | Write that state to a file, or load it from there in another run |
 | `N3D_WAV=<file>` | Write the audio to a WAV file |
 | `N3D_SF2=<file>` | Use this SoundFont instead of the one in the system directory |
 | `N3D_RTC=<YYYYMMDDhhmmss>` | Start date of the clock (fixed by default in the harness) |

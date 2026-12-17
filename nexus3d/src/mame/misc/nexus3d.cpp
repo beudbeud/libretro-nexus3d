@@ -1356,6 +1356,18 @@ void nexus3d_state::machine_start()
 	save_item(NAME(m_i2c_addr));
 	save_item(NAME(m_i2c_skip));
 	save_item(NAME(m_vs_pending));
+	save_item(NAME(m_vregs));
+	save_item(NAME(m_clut));
+	save_item(NAME(m_intpend));
+	save_item(NAME(m_intmask));
+	save_item(NAME(m_intlevel));
+	save_item(NAME(m_dip_ack));
+	save_item(NAME(m_dip_reads));
+	save_item(NAME(m_timer_status));
+	save_item(NAME(m_timer_count));
+	save_item(NAME(m_timer_irq));
+	save_item(NAME(m_timer_result));
+	save_item(NAME(m_vblank_poll_pc));
 
 	// The 8051 runs the whole first 64 KB of u46 (the device maps 32 KB) and
 	// reads its external data space through qs1000_ext_r (0x200-0x211 stay

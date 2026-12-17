@@ -284,6 +284,7 @@ void nand_device::device_start()
 	save_item(NAME(m_status));
 	save_item(NAME(m_accumulated_status));
 	save_item(NAME(m_mode_3065));
+	save_pointer(NAME(m_pagereg), m_page_total_size);
 }
 
 void nand_device::device_reset()

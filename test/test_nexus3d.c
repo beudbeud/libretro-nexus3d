@@ -357,6 +357,7 @@ int main(int argc, char** argv)
     WavHeader(gWav, (unsigned)av.timing.sample_rate, 0);
 
   // N3D_SAVE_AT=<frame>, N3D_LOAD_AT=<frame>: a state saved after one frame, loaded after the other
+  // N3D_STATE=<file>: the state saved goes there too; without a save, the one loaded comes from there
   unsigned const saveAt = getenv("N3D_SAVE_AT") ? (unsigned)atoi(getenv("N3D_SAVE_AT")) : 0;
   unsigned const loadAt = getenv("N3D_LOAD_AT") ? (unsigned)atoi(getenv("N3D_LOAD_AT")) : 0;
   FILE* const frameLog = getenv("N3D_FRAMELOG") ? fopen(getenv("N3D_FRAMELOG"), "w") : NULL;
@@ -377,14 +378,38 @@ int main(int argc, char** argv)
     if (frameLog != NULL)
       fprintf(frameLog, "%u %.3f %016llx\n", frame, (double)(r1.tv_sec - r0.tv_sec) * 1e3 + (double)(r1.tv_nsec - r0.tv_nsec) * 1e-6,
               (unsigned long long)FrameHash());
+    struct timespec s0, s1;
+    clock_gettime(CLOCK_MONOTONIC, &s0);
     if (frame == saveAt)
     {
       stateSize = p_retro_serialize_size();
       state = malloc(stateSize);
-      fprintf(stderr, "[TEST] save at %u: %s (%zu bytes)\n", frame, p_retro_serialize(state, stateSize) ? "OK" : "FAILED", stateSize);
+      bool const ok = p_retro_serialize(state, stateSize);
+      clock_gettime(CLOCK_MONOTONIC, &s1);
+      fprintf(stderr, "[TEST] save at %u: %s (%zu bytes, %.0f ms)\n", frame, ok ? "OK" : "FAILED", stateSize, (double)(s1.tv_sec - s0.tv_sec) * 1e3 + (double)(s1.tv_nsec - s0.tv_nsec) * 1e-6);
+      FILE* const f = getenv("N3D_STATE") ? fopen(getenv("N3D_STATE"), "wb") : NULL;
+      if (f != NULL)
+      {
+        fwrite(state, 1, stateSize, f);
+        fclose(f);
+      }
+    }
+    FILE* const stateFile = frame == loadAt && state == NULL && getenv("N3D_STATE") ? fopen(getenv("N3D_STATE"), "rb") : NULL;
+    if (stateFile != NULL)
+    {
+      stateSize = p_retro_serialize_size();
+      state = calloc(1, stateSize);
+      if (fread(state, 1, stateSize, stateFile) != stateSize)
+        fprintf(stderr, "[TEST] short state file\n");
+      fclose(stateFile);
     }
     if (frame == loadAt && state != NULL)
-      fprintf(stderr, "[TEST] load at %u: %s\n", frame, p_retro_unserialize(state, stateSize) ? "OK" : "FAILED");
+    {
+      clock_gettime(CLOCK_MONOTONIC, &s0);
+      bool const ok = p_retro_unserialize(state, stateSize);
+      clock_gettime(CLOCK_MONOTONIC, &s1);
+      fprintf(stderr, "[TEST] load at %u: %s (%.0f ms)\n", frame, ok ? "OK" : "FAILED", (double)(s1.tv_sec - s0.tv_sec) * 1e3 + (double)(s1.tv_nsec - s0.tv_nsec) * 1e-6);
+    }
     if (frame % 60 == 0)
     {
       struct timespec t1;

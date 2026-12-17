@@ -303,6 +303,8 @@ device_scheduler::device_scheduler(running_machine &machine) :
 
 	// register global states
 	machine.save().save_item(NAME(m_basetime));
+	// states are written and read inside the vblank callback (nexus3d): time() is this one there
+	machine.save().save_item(NAME(m_callback_timer_expire_time));
 	machine.save().register_presave(save_prepost_delegate(FUNC(device_scheduler::presave), this));
 	machine.save().register_postload(save_prepost_delegate(FUNC(device_scheduler::postload), this));
 }

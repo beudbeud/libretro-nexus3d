@@ -148,7 +148,11 @@ RETRO_API void retro_init(void)
     gSystemDirectory = dir;
 }
 
-RETRO_API void retro_deinit(void) { gMachine.reset(); }
+// Save states: the size is that of a state, which never changes for a game.
+// Measured once: a state is over 200 MB.
+static size_t gStateSize = 0;
+
+RETRO_API void retro_deinit(void) { gMachine.reset(); gStateSize = 0; }
 RETRO_API unsigned retro_api_version(void) { return RETRO_API_VERSION; }
 
 RETRO_API void retro_get_system_info(struct retro_system_info* info)
@@ -288,13 +292,12 @@ RETRO_API void retro_reset(void)
     gMachine->RequestReset();
 }
 
-// Save states: the size is that of a state written now, plus slack.
 RETRO_API size_t retro_serialize_size(void)
 {
   std::vector<uint8_t> state;
-  if (!gMachine || !gMachine->SaveState(state))
-    return 0;
-  return state.size() + 4096;
+  if (gStateSize == 0 && gMachine && gMachine->SaveState(state))
+    gStateSize = state.size() + 4096;
+  return gMachine ? gStateSize : 0;
 }
 
 RETRO_API bool retro_serialize(void* data, size_t size)
