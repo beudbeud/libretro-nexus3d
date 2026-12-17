@@ -229,6 +229,7 @@ private:
 
 	uint32_t crtc_vblank_r();
 	uint32_t m_vblank_poll_pc = 0;
+	bool m_vs_pending = false;   // 0xc0001846 bit 1: set at the vblank start, written 1 to clear
 };
 
 void nexus3d_state::video_start()
@@ -438,7 +439,7 @@ TIMER_CALLBACK_MEMBER(nexus3d_state::timercb)
 
 uint32_t nexus3d_state::crtc_vblank_r()
 {
-	uint16_t res = (m_screen->vblank()<<1) | (m_screen->hblank()<<0);
+	uint16_t res = (m_vs_pending<<1) | (m_screen->hblank()<<0);
 
 	// Waiting for the vblank is a loop on this read (0x935dc, ~50k reads a
 	// frame): on the second read in a row from one PC, sleep until the vblank.
@@ -447,7 +448,7 @@ uint32_t nexus3d_state::crtc_vblank_r()
 	{
 		uint32_t const pc = m_maincpu->pc();
 		// At most one tick at a time: a sleeping CPU takes no interrupt.
-		if (!m_screen->vblank() && pc == m_vblank_poll_pc)
+		if (!m_vs_pending && pc == m_vblank_poll_pc)
 			m_maincpu->spin_until_time(std::min(m_screen->time_until_vblank_start(), TICK_PERIOD));
 		m_vblank_poll_pc = pc;
 	}
@@ -528,6 +529,10 @@ void nexus3d_state::bus_w(offs_t a, uint32_t data, uint32_t mem_mask)
 		return;
 	case 0xc0001c50:   // the game clears both frame buffers to this (0xf81f) between scenes
 		COMBINE_DATA(&m_color_key);
+		return;
+	case 0xc0001844:
+		if (data & mem_mask & 0x00020000)
+			m_vs_pending = false;
 		return;
 	case 0xc0000800:   // the interrupt acknowledge, also written to 0x810
 		return;
@@ -1294,6 +1299,7 @@ void nexus3d_state::machine_start()
 	save_item(NAME(m_i2c_count));
 	save_item(NAME(m_i2c_addr));
 	save_item(NAME(m_i2c_skip));
+	save_item(NAME(m_vs_pending));
 
 	// The 8051 runs the whole first 64 KB of u46 (the device maps 32 KB) and
 	// reads its external data space through qs1000_ext_r (0x200-0x211 stay
@@ -1430,6 +1436,7 @@ void nexus3d_state::screen_vblank(int state)
 	// rising edge
 	if (state)
 	{
+		m_vs_pending = true;
 		// EXTINT1?
 		//IntReq(9);
 		IntReq(1);
