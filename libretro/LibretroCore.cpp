@@ -45,7 +45,7 @@ static void OnHwContextReset()
   gHwContextUp = gGlRenderer.Init((N3DGlGetProc)gHwRender.get_proc_address, gles);
   if (!gHwContextUp)
     std::fprintf(stderr, "[n3d-gl] GL initialisation failed, frames not presented\n");
-  g_n3d_hw.full_upload = true;   // a new context has none of the texture RAM
+  g_n3d_hw.full_upload = true;   // a new context has none of the texture RAM or RGB layer
 }
 
 static void OnHwContextDestroy()
@@ -245,15 +245,16 @@ RETRO_API void retro_run(void)
   ReadInputs();
   uint32_t width = 0, height = 0, pitch = 0;
   const uint32_t* pixels = nullptr;
-  uint32_t displayBase = 0, colorKey = 0;
+  uint32_t displayBase = 0, colorKey = 0, showTarget = 0;
   if (gHwActive)
   {
     // Taken while parked: the list holds everything drawn up to this frame.
     g_n3d_hw.take(gHwList);
     displayBase = g_n3d_hw.display_base;
     colorKey = g_n3d_hw.color_key;
+    showTarget = g_n3d_hw.show_target;
     if (gHwContextUp && g_n3d_hw.full_upload.exchange(false))
-      gGlRenderer.UploadTexram(g_n3d_hw.texram);
+      gGlRenderer.UploadAll(g_n3d_hw.texram, g_n3d_hw.rgbram);
   }
   else if (gVideoCb != nullptr)
   {
@@ -273,7 +274,7 @@ RETRO_API void retro_run(void)
   {
     if (gHwContextUp && gGlRenderer.Ready())
     {
-      gGlRenderer.Render(gHwList, displayBase, colorKey, gHwRender.get_current_framebuffer());
+      gGlRenderer.Render(gHwList, displayBase, colorKey, showTarget, gHwRender.get_current_framebuffer());
       gVideoCb(RETRO_HW_FRAME_BUFFER_VALID, gAvWidth, gAvHeight, 0);
     }
     else
@@ -301,17 +302,16 @@ RETRO_API bool retro_serialize(void* data, size_t size)
   if (!gMachine)
     return false;
   // The picture lives on the GPU: what the machine drew since the last frame
-  // goes there, then both frame buffers into the frame buffer RAM, so that the
-  // state holds them (the CPU never reads them, and a state loaded in either
-  // renderer shows them).
+  // goes there, then the 3D engine's two buffers come back to the machine, so
+  // that the state holds them, for either renderer.
   if (gHwActive && gHwContextUp && gGlRenderer.Ready() && gMachine->Osd().AcquireParked())
   {
     g_n3d_hw.take(gHwList);
     if (g_n3d_hw.full_upload.exchange(false))
-      gGlRenderer.UploadTexram(g_n3d_hw.texram);
+      gGlRenderer.UploadAll(g_n3d_hw.texram, g_n3d_hw.rgbram);
     gGlRenderer.Draw(gHwList);
     gHwList.clear();
-    gGlRenderer.ReadBack(g_n3d_hw.fbram);
+    gGlRenderer.ReadBack(g_n3d_hw.targets);
   }
   std::vector<uint8_t> state;
   if (!gMachine->SaveState(state) || state.size() > size)

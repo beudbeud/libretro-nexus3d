@@ -2,7 +2,7 @@
 //
 // In hardware mode the driver does not rasterise: it records what each frame
 // draws, in order (triangles with the state they were drawn with, rectangle
-// fills, the texture RAM and frame buffer words the CPU wrote in between),
+// fills, the texture RAM and RGB layer words the CPU wrote in between),
 // and the frontend replays that on the GPU (libretro/GlRenderer).
 // The list is written by the emulation thread and taken by the frontend
 // while the machine is parked at the frame gate.
@@ -30,13 +30,13 @@ struct n3d_hw_vertex
 
 struct n3d_hw_op
 {
-	enum : uint32_t { TRIS, FILL, TEX, FB };
+	enum : uint32_t { TRIS, FILL, TEX, RGB, TARGET };
 	uint32_t type;
-	uint32_t target;     // TRIS, FILL: frame buffer address; FB: address of the first row
-	uint32_t first;      // TRIS: first vertex; TEX: first 2 KB texture tile; FB: unused
-	uint32_t count;      // TRIS: vertices; TEX: tiles; FB: rows of 0x500 bytes
+	uint32_t target;     // TRIS, FILL, TARGET (a state load): which of the 3D engine's two buffers
+	uint32_t first;      // TRIS: first vertex; TEX: first 2 KB texture tile; RGB, TARGET: first row
+	uint32_t count;      // TRIS: vertices; TEX: tiles; RGB, TARGET: rows of 640 words
 	uint32_t data;       // TRIS: 0x400 | factors (0x30) when blending, else 0; FILL: RGB565;
-	                     // TEX, FB: byte offset of the words in n3d_hw_list::data
+	                     // TEX, RGB, TARGET: byte offset of the words in n3d_hw_list::data
 	uint16_t x0, y0, x1, y1;   // FILL: the rectangle; TRIS: the bounding box (inclusive)
 };
 
@@ -54,11 +54,13 @@ struct n3d_hw_state
 	bool enabled = false;                    // set by the frontend before the machine starts
 	n3d_hw_list list;                        // being recorded
 	int clut_row = -1;                       // row of list.cluts holding the current CLUT
-	uint32_t display_base = 0x02000000;      // frame buffer to show
-	uint32_t color_key = 0;                  // 0xc0001c50: bit 16 on, RGB565 shown as black
+	uint32_t display_base = 0x02000000;      // RGB layer: start address
+	uint32_t color_key = 0;                  // bit 16 on, the RGB565 colour that lets the 3D target through
+	uint32_t show_target = 0;                // 3D engine's buffer on show
 	uint16_t const *texram = nullptr;        // 64 pages of 1024 x 1024 words
-	uint16_t *fbram = nullptr;               // the two frame buffers: the GPU's copy goes there for a save state
-	std::atomic<bool> full_upload { true };  // texture RAM changed wholesale (start, state load, reset)
+	uint16_t const *rgbram = nullptr;        // the RGB layer's two buffers, 960 rows of 640 words
+	uint16_t *targets = nullptr;             // the 3D engine's two buffers: the GPU's copy goes there for a save state
+	std::atomic<bool> full_upload { true };  // texture RAM and RGB layer changed wholesale (start, state load, reset)
 
 	// Frontend side, machine parked: the frame's list, the recording restarts empty.
 	void take(n3d_hw_list &out)

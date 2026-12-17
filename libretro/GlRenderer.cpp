@@ -59,7 +59,7 @@ namespace
   constexpr unsigned GL_SYNC_FLUSH_COMMANDS_BIT_ = 0x1;
 
   constexpr int kWidth = 640, kHeight = 480;
-  constexpr uint32_t kFbBase = 0x02000000, kFbPitch = 0x500, kFbSize = kFbPitch * kHeight;
+  constexpr uint32_t kRgbBase = 0x02000000;   // RGB layer: two buffers back to back, 960 rows
   constexpr int kClutRows = 4096;
 
   // Row 0 of every texture and framebuffer is the top of the picture
@@ -151,22 +151,23 @@ namespace
     "    oColor = vec4(vec3(rgb) / scale, 1.0);\n"
     "}\n";
 
-  // The frame buffer on show, RGB565 to 8 bits a channel the way MAME's
-  // RGB_565 palette does it (pal5bit / pal6bit).
+  // The RGB layer, the 3D target on show where it holds the transparent
+  // colour, RGB565 to 8 bits a channel the way MAME's RGB_565 palette does it
+  // (pal5bit / pal6bit).
   constexpr char kComposeVs[] =
     "void main() { gl_Position = vec4(gl_VertexID == 1 ? 3.0 : -1.0, gl_VertexID == 2 ? 3.0 : -1.0, 0.0, 1.0); }\n";
-  // The picture starts uShift words into buffer uFb0 (the boot screens show
-  // 0x00000008: 4 pixels in) and may run into the next one, uFb1.
+  // The RGB layer starts uShift words into uRgb (the boot screens show
+  // 0x00000008: 4 pixels in).
   constexpr char kComposeFs[] =
-    "uniform highp sampler2D uFb0, uFb1;\n"
+    "uniform highp sampler2D uRgb, uTarget;\n"
     "uniform int uShift;\n"
     "uniform int uKey;\n"
     "out vec4 oColor;\n"
     "void main() {\n"
-    "  int w = uShift + int(gl_FragCoord.y) * 640 + int(gl_FragCoord.x);\n"
-    "  vec3 c = w < 307200 ? texelFetch(uFb0, ivec2(w % 640, w / 640), 0).rgb : texelFetch(uFb1, ivec2((w - 307200) % 640, (w - 307200) / 640), 0).rgb;\n"
-    "  ivec3 i = ivec3(c * vec3(31.0, 63.0, 31.0) + 0.5);\n"
-    "  if (uKey >= 0 && ((i.r << 11) | (i.g << 5) | i.b) == uKey) i = ivec3(0);\n"
+    "  const vec3 scale = vec3(31.0, 63.0, 31.0);\n"
+    "  int w = (uShift + int(gl_FragCoord.y) * 640 + int(gl_FragCoord.x)) % 614400;\n"
+    "  ivec3 i = ivec3(texelFetch(uRgb, ivec2(w % 640, w / 640), 0).rgb * scale + 0.5);\n"
+    "  if (((i.r << 11) | (i.g << 5) | i.b) == uKey) i = ivec3(texelFetch(uTarget, ivec2(gl_FragCoord.xy), 0).rgb * scale + 0.5);\n"
     "  ivec3 e = ivec3((i.r << 3) | (i.r >> 2), (i.g << 2) | (i.g >> 4), (i.b << 3) | (i.b >> 2));\n"
     "  oColor = vec4(vec3(e) / 255.0, 1.0);\n"
     "}\n";
@@ -317,7 +318,6 @@ bool GlRenderer::Init(N3DGlGetProc getProc, bool gles)
 {
   mReady = false;
   mGles = gles;
-  mTargets.clear();
   if (!LoadEntrypoints(getProc))
     return false;
   mTriProgram = CompileProgram(kTriVs, kTriFs);
@@ -331,8 +331,8 @@ bool GlRenderer::Init(N3DGlGetProc getProc, bool gles)
   mBlendLoc = mGl.GetUniformLocation(mTriProgram, "uBlend");
   mDstReadLoc = mGl.GetUniformLocation(mTriProgram, "uDstRead");
   mGl.UseProgram(mComposeProgram);
-  mGl.Uniform1i(mGl.GetUniformLocation(mComposeProgram, "uFb0"), 0);
-  mGl.Uniform1i(mGl.GetUniformLocation(mComposeProgram, "uFb1"), 1);
+  mGl.Uniform1i(mGl.GetUniformLocation(mComposeProgram, "uRgb"), 0);
+  mGl.Uniform1i(mGl.GetUniformLocation(mComposeProgram, "uTarget"), 1);
   mShiftLoc = mGl.GetUniformLocation(mComposeProgram, "uShift");
   mKeyLoc = mGl.GetUniformLocation(mComposeProgram, "uKey");
   mGl.UseProgram(0);
@@ -373,14 +373,17 @@ bool GlRenderer::Init(N3DGlGetProc getProc, bool gles)
   mGl.BindTexture(GL_TEXTURE_2D_, mDstTex);
   params(GL_TEXTURE_2D_);
   mGl.TexImage2D(GL_TEXTURE_2D_, 0, (GLint_)GL_RGB565_, kWidth, kHeight, 0, GL_RGB_, GL_UNSIGNED_SHORT_5_6_5_, nullptr);
+  mGl.GenTextures(1, &mRgbTex);
+  mGl.BindTexture(GL_TEXTURE_2D_, mRgbTex);
+  params(GL_TEXTURE_2D_);
+  mGl.TexImage2D(GL_TEXTURE_2D_, 0, (GLint_)GL_RGB565_, kWidth, kHeight * 2, 0, GL_RGB_, GL_UNSIGNED_SHORT_5_6_5_, nullptr);
+  if (!MakeTargets())
+    return false;
   if (unsigned const err = mGl.GetError())
   {
     std::fprintf(stderr, "[n3d-gl] GL error %x during initialisation\n", err);
     return false;
   }
-  // the two frame buffers the game uses, so that a bad format shows now
-  if (TargetAt(kFbBase) == nullptr || TargetAt(kFbBase + kFbSize) == nullptr)
-    return false;
   mReady = true;
   return true;
 }
@@ -389,73 +392,63 @@ void GlRenderer::Shutdown(bool contextAlive)
 {
   if (mReady && contextAlive)
   {
-    for (auto& [base, t] : mTargets)
+    for (Target& t : mTargets)
     {
       mGl.DeleteFramebuffers(1, &t.fbo);
       mGl.DeleteTextures(1, &t.tex);
     }
-    GLuint_ texs[3] = { mTexramTex, mClutTex, mDstTex };
-    mGl.DeleteTextures(3, texs);
+    GLuint_ texs[4] = { mTexramTex, mClutTex, mDstTex, mRgbTex };
+    mGl.DeleteTextures(4, texs);
     GLuint_ vaos[2] = { mTriVao, mEmptyVao };
     mGl.DeleteVertexArrays(2, vaos);
     mGl.DeleteBuffers(1, &mTriVbo);
     mGl.DeleteProgram(mTriProgram);
     mGl.DeleteProgram(mComposeProgram);
   }
-  mTargets.clear();
+  mTargets[0] = mTargets[1] = {};
   mTriProgram = mComposeProgram = 0;
-  mTriVao = mTriVbo = mEmptyVao = mTexramTex = mClutTex = mDstTex = 0;
+  mTriVao = mTriVbo = mEmptyVao = mTexramTex = mClutTex = mDstTex = mRgbTex = 0;
   mReady = false;
 }
 
-// The frame buffer holding a video RAM address: RGB565 render targets of
-// 640x480 back to back from 0x02000000 (the game's two are the first two),
-// black when made. The driver's rasteriser draws at any address; here a
-// target is snapped to its buffer.
-const GlRenderer::Target* GlRenderer::TargetAt(uint32_t addr)
+// The 3D engine's two buffers, RGB565 render targets, black when made.
+bool GlRenderer::MakeTargets()
 {
-  uint32_t const base = kFbBase + ((addr - kFbBase) & 0xffffff) / kFbSize * kFbSize;
-  if (base != addr && mWarnedTarget != addr)
-  {
-    std::fprintf(stderr, "[n3d-gl] drawing at %08x, not a frame buffer start: drawn at %08x\n", addr, base);
-    mWarnedTarget = addr;
-  }
-  auto it = mTargets.find(base);
-  if (it != mTargets.end())
-    return &it->second;
-  Target t;
-  mGl.GenTextures(1, &t.tex);
-  mGl.BindTexture(GL_TEXTURE_2D_, t.tex);
-  mGl.TexParameteri(GL_TEXTURE_2D_, GL_TEXTURE_MIN_FILTER_, GL_NEAREST_);
-  mGl.TexParameteri(GL_TEXTURE_2D_, GL_TEXTURE_MAG_FILTER_, GL_NEAREST_);
-  mGl.TexParameteri(GL_TEXTURE_2D_, GL_TEXTURE_WRAP_S_, GL_CLAMP_TO_EDGE_);
-  mGl.TexParameteri(GL_TEXTURE_2D_, GL_TEXTURE_WRAP_T_, GL_CLAMP_TO_EDGE_);
-  std::vector<uint16_t> black((size_t)kWidth * kHeight, 0);
+  std::vector<uint16_t> const black((size_t)kWidth * kHeight, 0);
   mGl.PixelStorei(GL_UNPACK_ALIGNMENT_, 2);
-  mGl.TexImage2D(GL_TEXTURE_2D_, 0, (GLint_)GL_RGB565_, kWidth, kHeight, 0, GL_RGB_, GL_UNSIGNED_SHORT_5_6_5_, black.data());
-  mGl.PixelStorei(GL_UNPACK_ALIGNMENT_, 4);
-  mGl.GenFramebuffers(1, &t.fbo);
-  mGl.BindFramebuffer(GL_FRAMEBUFFER_, t.fbo);
-  mGl.FramebufferTexture2D(GL_FRAMEBUFFER_, GL_COLOR_ATTACHMENT0_, GL_TEXTURE_2D_, t.tex, 0);
-  if (mGl.CheckFramebufferStatus(GL_FRAMEBUFFER_) != GL_FRAMEBUFFER_COMPLETE_)
+  for (Target& t : mTargets)
   {
-    std::fprintf(stderr, "[n3d-gl] RGB565 frame buffer %08x incomplete\n", base);
-    mGl.DeleteFramebuffers(1, &t.fbo);
-    mGl.DeleteTextures(1, &t.tex);
-    return nullptr;
+    mGl.GenTextures(1, &t.tex);
+    mGl.BindTexture(GL_TEXTURE_2D_, t.tex);
+    mGl.TexParameteri(GL_TEXTURE_2D_, GL_TEXTURE_MIN_FILTER_, GL_NEAREST_);
+    mGl.TexParameteri(GL_TEXTURE_2D_, GL_TEXTURE_MAG_FILTER_, GL_NEAREST_);
+    mGl.TexParameteri(GL_TEXTURE_2D_, GL_TEXTURE_WRAP_S_, GL_CLAMP_TO_EDGE_);
+    mGl.TexParameteri(GL_TEXTURE_2D_, GL_TEXTURE_WRAP_T_, GL_CLAMP_TO_EDGE_);
+    mGl.TexImage2D(GL_TEXTURE_2D_, 0, (GLint_)GL_RGB565_, kWidth, kHeight, 0, GL_RGB_, GL_UNSIGNED_SHORT_5_6_5_, black.data());
+    mGl.GenFramebuffers(1, &t.fbo);
+    mGl.BindFramebuffer(GL_FRAMEBUFFER_, t.fbo);
+    mGl.FramebufferTexture2D(GL_FRAMEBUFFER_, GL_COLOR_ATTACHMENT0_, GL_TEXTURE_2D_, t.tex, 0);
+    if (mGl.CheckFramebufferStatus(GL_FRAMEBUFFER_) != GL_FRAMEBUFFER_COMPLETE_)
+    {
+      std::fprintf(stderr, "[n3d-gl] RGB565 render target incomplete\n");
+      return false;
+    }
   }
-  return &mTargets.emplace(base, t).first->second;
+  mGl.PixelStorei(GL_UNPACK_ALIGNMENT_, 4);
+  return true;
 }
 
-void GlRenderer::UploadTexram(const uint16_t* texram)
+void GlRenderer::UploadAll(const uint16_t* texram, const uint16_t* rgbram)
 {
-  if (!mReady || texram == nullptr)
+  if (!mReady || texram == nullptr || rgbram == nullptr)
     return;
   mGl.BindTexture(GL_TEXTURE_2D_ARRAY_, mTexramTex);
   mGl.PixelStorei(GL_UNPACK_ALIGNMENT_, 2);
   mGl.PixelStorei(GL_UNPACK_ROW_LENGTH_, 0);
   for (int page = 0; page < 64; page++)
     mGl.TexSubImage3D(GL_TEXTURE_2D_ARRAY_, 0, 0, 0, page, 1024, 1024, 1, GL_RED_INTEGER_, GL_UNSIGNED_SHORT_, texram + (size_t)page * 1024 * 1024);
+  mGl.BindTexture(GL_TEXTURE_2D_, mRgbTex);
+  mGl.TexSubImage2D(GL_TEXTURE_2D_, 0, 0, 0, kWidth, kHeight * 2, GL_RGB_, GL_UNSIGNED_SHORT_5_6_5_, rgbram);
   mGl.PixelStorei(GL_UNPACK_ALIGNMENT_, 4);
 }
 
@@ -508,27 +501,15 @@ void GlRenderer::Draw(const n3d_hw_list& list)
     mGl.BufferData(GL_ARRAY_BUFFER_, (GLsizeiptr_)(list.verts.size() * sizeof(n3d_hw_vertex)), list.verts.data(), GL_STREAM_DRAW_);
   }
 
-  // The frame buffer holding a CPU-written row: the two buffers sit back to back from 0x02000000.
-  auto rowTarget = [this](uint32_t addr, int& row) -> const Target*
-  {
-    uint32_t const base = kFbBase + ((addr - kFbBase) & 0xffffff) / kFbSize * kFbSize;
-    row = (int)((addr - base) / kFbPitch);
-    return TargetAt(base);
-  };
-
   bool triState = false;
   uint32_t bound = ~0u;
-  auto bindTarget = [&](uint32_t base) -> bool
+  auto bindTarget = [&](uint32_t target)
   {
-    if (base == bound)
-      return true;
-    const Target* t = TargetAt(base);
-    if (t == nullptr)
-      return false;
-    mGl.BindFramebuffer(GL_FRAMEBUFFER_, t->fbo);
+    if (target == bound)
+      return;
+    mGl.BindFramebuffer(GL_FRAMEBUFFER_, mTargets[target].fbo);
     mGl.Viewport(0, 0, kWidth, kHeight);
-    bound = base;
-    return true;
+    bound = target;
   };
   for (const n3d_hw_op& op : list.ops)
   {
@@ -547,27 +528,14 @@ void GlRenderer::Draw(const n3d_hw_list& list)
         }
         break;
       }
-      case n3d_hw_op::FB:
-      {
-        const uint8_t* src = list.data.data() + op.data;
-        for (uint32_t i = 0; i < op.count; )
-        {
-          int row = 0;
-          const Target* t = rowTarget(op.target + i * kFbPitch, row);
-          if (t == nullptr)
-            break;
-          uint32_t const n = std::min<uint32_t>(op.count - i, (uint32_t)(kHeight - row));
-          mGl.BindTexture(GL_TEXTURE_2D_, t->tex);
-          mGl.TexSubImage2D(GL_TEXTURE_2D_, 0, 0, row, kWidth, (GLsizei_)n, GL_RGB_, GL_UNSIGNED_SHORT_5_6_5_, src + (size_t)i * kFbPitch);
-          i += n;
-        }
-        bound = ~0u;   // a new target was maybe made, and bound
+      case n3d_hw_op::RGB:
+      case n3d_hw_op::TARGET:
+        mGl.BindTexture(GL_TEXTURE_2D_, op.type == n3d_hw_op::RGB ? mRgbTex : mTargets[op.target].tex);
+        mGl.TexSubImage2D(GL_TEXTURE_2D_, 0, 0, (GLint_)op.first, kWidth, (GLsizei_)op.count, GL_RGB_, GL_UNSIGNED_SHORT_5_6_5_, list.data.data() + op.data);
         break;
-      }
       case n3d_hw_op::FILL:
       {
-        if (!bindTarget(op.target))
-          break;
+        bindTarget(op.target);
         mGl.Enable(GL_SCISSOR_TEST_);
         mGl.Scissor(op.x0, op.y0, op.x1 + 1 - op.x0, op.y1 + 1 - op.y0);
         mGl.ClearColor((float)((op.data >> 11) & 31) / 31.0f, (float)((op.data >> 5) & 63) / 63.0f, (float)(op.data & 31) / 31.0f, 1.0f);
@@ -577,8 +545,7 @@ void GlRenderer::Draw(const n3d_hw_list& list)
       }
       case n3d_hw_op::TRIS:
       {
-        if (!bindTarget(op.target))
-          break;
+        bindTarget(op.target);
         if (!triState)
         {
           mGl.UseProgram(mTriProgram);
@@ -607,53 +574,44 @@ void GlRenderer::Draw(const n3d_hw_list& list)
   mGl.PixelStorei(GL_UNPACK_ALIGNMENT_, 4);
 }
 
-void GlRenderer::ReadBack(uint16_t* fbram)
+void GlRenderer::ReadBack(uint16_t* targets)
 {
-  if (!mReady || fbram == nullptr)
+  if (!mReady || targets == nullptr)
     return;
   GLint_ previous = 0;
   mGl.GetIntegerv(GL_FRAMEBUFFER_BINDING_, &previous);
   // RGBA8: the one read format GLES guarantees. 5 and 6 bits survive the round trip.
   std::vector<uint8_t> rgba((size_t)kWidth * kHeight * 4);
-  for (uint32_t i = 0; i < 2; i++)
+  uint16_t* out = targets;
+  for (const Target& t : mTargets)
   {
-    const Target* t = TargetAt(kFbBase + i * kFbSize);
-    if (t == nullptr)
-      continue;
-    mGl.BindFramebuffer(GL_FRAMEBUFFER_, t->fbo);
+    mGl.BindFramebuffer(GL_FRAMEBUFFER_, t.fbo);
     mGl.ReadPixels(0, 0, kWidth, kHeight, GL_RGBA_, GL_UNSIGNED_BYTE_, rgba.data());
-    uint16_t* const out = fbram + i * kFbSize / 2;
     for (size_t p = 0; p < (size_t)kWidth * kHeight; p++)
     {
       const uint8_t* c = &rgba[p * 4];
-      out[p] = (uint16_t)((c[0] * 31 + 127) / 255 << 11 | (c[1] * 63 + 127) / 255 << 5 | (c[2] * 31 + 127) / 255);
+      *out++ = (uint16_t)((c[0] * 31 + 127) / 255 << 11 | (c[1] * 63 + 127) / 255 << 5 | (c[2] * 31 + 127) / 255);
     }
   }
   mGl.BindFramebuffer(GL_FRAMEBUFFER_, (GLuint_)previous);
 }
 
-void GlRenderer::Render(const n3d_hw_list& list, uint32_t displayBase, uint32_t colorKey, uintptr_t fbo)
+void GlRenderer::Render(const n3d_hw_list& list, uint32_t displayBase, uint32_t colorKey, uint32_t showTarget, uintptr_t fbo)
 {
   if (!mReady)
     return;
   Draw(list);
-  uint32_t const off = (displayBase - kFbBase) & 0xffffff, first = kFbBase + off / kFbSize * kFbSize;
-  const Target* shown = TargetAt(first);
-  const Target* next = TargetAt(first + kFbSize);
   mGl.BindFramebuffer(GL_FRAMEBUFFER_, (GLuint_)fbo);
   mGl.Viewport(0, 0, kWidth, kHeight);
-  if (shown != nullptr && next != nullptr)
-  {
-    mGl.UseProgram(mComposeProgram);
-    mGl.Uniform1i(mShiftLoc, (GLint_)(off % kFbSize / 2));
-    mGl.Uniform1i(mKeyLoc, (colorKey & 0x10000) ? (GLint_)(colorKey & 0xffff) : -1);
-    mGl.ActiveTexture(GL_TEXTURE0_ + 1);
-    mGl.BindTexture(GL_TEXTURE_2D_, next->tex);
-    mGl.ActiveTexture(GL_TEXTURE0_);
-    mGl.BindTexture(GL_TEXTURE_2D_, shown->tex);
-    mGl.BindVertexArray(mEmptyVao);
-    mGl.DrawArrays(GL_TRIANGLES_, 0, 3);
-  }
+  mGl.UseProgram(mComposeProgram);
+  mGl.Uniform1i(mShiftLoc, (GLint_)(((displayBase - kRgbBase) & 0xffffff) / 2));
+  mGl.Uniform1i(mKeyLoc, (colorKey & 0x10000) ? (GLint_)(colorKey & 0xffff) : -1);
+  mGl.ActiveTexture(GL_TEXTURE0_ + 1);
+  mGl.BindTexture(GL_TEXTURE_2D_, mTargets[showTarget].tex);
+  mGl.ActiveTexture(GL_TEXTURE0_);
+  mGl.BindTexture(GL_TEXTURE_2D_, mRgbTex);
+  mGl.BindVertexArray(mEmptyVao);
+  mGl.DrawArrays(GL_TRIANGLES_, 0, 3);
   mGl.BindVertexArray(0);
   mGl.UseProgram(0);
 

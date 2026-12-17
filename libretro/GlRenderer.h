@@ -1,9 +1,9 @@
 // Nexus 3D libretro core - hardware (GL 3.3 core / GLES 3.0) VRENDER backend.
 //
 // Replays the driver's per-frame list (misc/n3dhw.h) on the GPU: the texture
-// RAM lives in a 64-layer integer texture in its own tiled layout, each frame
-// buffer the game draws into is an RGB565 render target, and the one on show
-// is converted to the frontend's framebuffer the way the software path's
+// RAM lives in a 64-layer integer texture in its own tiled layout, the 3D
+// engine's two buffers are RGB565 render targets, and the one on show, under
+// the RGB layer the CPU writes, is converted to the frontend's framebuffer the way the software path's
 // palette does (5/6-bit to 8-bit by bit replication). The triangles are
 // shaded with draw_triangle's integer maths. Every GL entrypoint is resolved
 // through the frontend: no GL library linked.
@@ -12,7 +12,6 @@
 #pragma once
 
 #include <cstdint>
-#include <map>
 
 #include "misc/n3dhw.h"
 
@@ -24,15 +23,15 @@ class GlRenderer
   public:
     bool Init(N3DGlGetProc getProc, bool gles);
     void Shutdown(bool contextAlive);
-    //! The whole texture RAM (64 pages of 1024 x 1024 words).
-    void UploadTexram(const uint16_t* texram);
-    //! Replay a frame's list, then show the frame buffer at displayBase in fbo (640x480),
-    //! colorKey (bit 16 on) as black.
-    void Render(const n3d_hw_list& list, uint32_t displayBase, uint32_t colorKey, uintptr_t fbo);
+    //! The whole texture RAM (64 pages of 1024 x 1024 words) and RGB layer (960 rows of 640 words).
+    void UploadAll(const uint16_t* texram, const uint16_t* rgbram);
+    //! Replay a frame's list, then show in fbo (640x480) the RGB layer at displayBase, and the 3D
+    //! target showTarget where it holds colorKey (bit 16 on).
+    void Render(const n3d_hw_list& list, uint32_t displayBase, uint32_t colorKey, uint32_t showTarget, uintptr_t fbo);
     //! Replay a list without showing anything (a save state wants what it drew).
     void Draw(const n3d_hw_list& list);
-    //! The two frame buffers of 0x02000000 into fbram (RGB565, pitch 0x500).
-    void ReadBack(uint16_t* fbram);
+    //! The two 3D targets, one after the other, RGB565.
+    void ReadBack(uint16_t* targets);
     [[nodiscard]] bool Ready() const { return mReady; }
 
   private:
@@ -106,13 +105,12 @@ class GlRenderer
     bool mGles = false;
     GLuint_ mTriProgram = 0, mComposeProgram = 0;
     GLint_ mBlendLoc = -1, mDstReadLoc = -1, mShiftLoc = -1, mKeyLoc = -1;
-    uint32_t mWarnedTarget = 0;
     GLuint_ mTriVao = 0, mTriVbo = 0, mEmptyVao = 0;
-    GLuint_ mTexramTex = 0, mClutTex = 0, mDstTex = 0;
-    std::map<uint32_t, Target> mTargets;   //!< frame buffers by start address
+    GLuint_ mTexramTex = 0, mClutTex = 0, mDstTex = 0, mRgbTex = 0;
+    Target mTargets[2];
 
     bool LoadEntrypoints(N3DGlGetProc getProc);
     GLuint_ CompileProgram(const char* vs, const char* fs);
-    const Target* TargetAt(uint32_t base);
+    bool MakeTargets();
     bool SetBlend(uint32_t mode);
 };

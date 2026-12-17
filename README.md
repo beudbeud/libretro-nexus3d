@@ -21,7 +21,6 @@ Known issues:
 
 - Instrument envelopes, filters and effects of the QS1000 are not emulated, so the music
   does not sound exactly like the arcade board.
-- Some purple effects show small black holes.
 
 Speed on a Raspberry Pi 5 with the hardware renderer: about 245 fps on average, 100 at the
 lowest (the game runs at 60).

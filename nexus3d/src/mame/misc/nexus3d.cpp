@@ -92,12 +92,16 @@ private:
 
 	// VRENDER 3D rasteriser (see vrender_w).
 	uint32_t m_vregs[0x100]{};
-	uint32_t m_draw_base = 0x02000000;     // frame buffer the engine draws into (page in 0xb0)
-	uint32_t m_draw_pitch = 0x500;         // 0xc0001c28: pitch in bytes
-	uint32_t m_display_base = 0x02000000;  // 0xc0001c24: CRTC start address, shown on screen
-	uint32_t m_color_key = 0;              // 0xc0001c50: bit 16 on, the RGB565 colour shown as black
+	// Its two 640x480 RGB565 buffers, pages 0x38 and 0x39 (0x07000000 and
+	// 0x07200000 on the board, tiled; the CPU never touches them).
+	uint16_t m_target[2][640 * 480]{};
+	uint32_t m_draw_target = 0;            // the one drawn into (page in 0xb0)
+	uint32_t m_show_target = 0;            // the one on show (page in 0x98)
+
+	// The display: an RGB layer the CPU writes, over the 3D engine's buffer.
+	uint32_t m_display_base = 0x02000000;  // 0xc0001c24: start address of the RGB layer
+	uint32_t m_color_key = 0;              // 0xc0001c50: bit 16 on, the RGB layer's transparent colour
 	void vrender_w(offs_t offset, uint32_t data, uint32_t mem_mask = ~0);
-	void draw_target_w(offs_t offset, uint32_t data, uint32_t mem_mask = ~0);
 	void draw_primitive();
 	void fill_rect();
 	// The state of one primitive, decoded once from the registers.
@@ -115,12 +119,13 @@ private:
 	uint16_t m_clut[256]{};                // palette latched by command 0x13
 
 	// Hardware mode (see n3dhw.h): what the CPU wrote to the texture RAM (2 KB
-	// tiles) and to the two frame buffers (rows) since the last snapshot.
+	// tiles) and to the RGB layer's two buffers (rows) since the last snapshot.
 	std::vector<uint64_t> m_hw_texdirty;
 	uint64_t m_hw_fbdirty[(0x12c000 / 0x500 + 63) / 64]{};
 	bool m_hw_texany = false, m_hw_fbany = false;
 	void hw_flush();
 	void hw_postload();
+	void hw_display();
 
 	// N3D_VAUDIT=1: what the emulation leaves out of the video, listed on
 	// stderr at exit: count, first frame and the first values seen.
@@ -244,8 +249,7 @@ uint32_t nexus3d_state::screen_update(screen_device &screen, bitmap_ind16 &bitma
 	if (g_n3d_hw.enabled)
 	{
 		hw_flush();
-		g_n3d_hw.display_base = m_display_base;
-		g_n3d_hw.color_key = m_color_key;
+		hw_display();
 		return 0;
 	}
 	uint16_t const *const fbram = reinterpret_cast<uint16_t *>(m_fbram.target());
@@ -259,7 +263,11 @@ uint32_t nexus3d_state::screen_update(screen_device &screen, bitmap_ind16 &bitma
 		std::copy_n(&visible[(y * width) + dx], width, &bitmap.pix(y, dx));
 	if (BIT(m_color_key, 16))
 		for (int y = cliprect.top(); y <= cliprect.bottom(); y++)
-			std::replace(&bitmap.pix(y, dx), &bitmap.pix(y, dx) + width, uint16_t(m_color_key), uint16_t(0));
+		{
+			uint16_t *const line = &bitmap.pix(y, dx);
+			uint16_t const *const under = &m_target[m_show_target][y * width + dx];
+			std::transform(line, line + width, under, line, [key = uint16_t(m_color_key)] (uint16_t rgb, uint16_t target) { return rgb == key ? target : rgb; });
+		}
 
 	return 0;
 }
@@ -560,10 +568,11 @@ void nexus3d_state::bus_w(offs_t a, uint32_t data, uint32_t mem_mask)
 		if (mem_mask & 0xffff0000) i2c_w(((a - 0xc0000d00) >> 1) + 1, data >> 16);
 		return;
 	case 0xc0001c24:
-	case 0xc0001c28:
-		draw_target_w((a - 0xc0001c24) >> 2, data, mem_mask);
+		m_display_base = data;
 		return;
-	case 0xc0001c50:   // the game clears both frame buffers to this (0xf81f) between scenes
+	case 0xc0001c28:   // pitch in bytes, always 0x500
+		return;
+	case 0xc0001c50:
 		COMBINE_DATA(&m_color_key);
 		return;
 	case 0xc0001844:
@@ -588,7 +597,7 @@ void nexus3d_state::bus_w(offs_t a, uint32_t data, uint32_t mem_mask)
 void nexus3d_state::nexus3d_map(address_map &map)
 {
 	map(0x00000000, 0x01ffffff).ram().share("mainram");
-	map(0x02000000, 0x02ffffff).ram().share("fbram"); // video RAM: two 640x480 RGB565 frame buffers, then 8bpp textures (the game uses all 16 MB)
+	map(0x02000000, 0x02ffffff).ram().share("fbram"); // the RGB layer's two 640x480 RGB565 buffers, then 8bpp textures (the game uses all 16 MB)
 
 	// More RAM, all used: the game decodes data at 0x03000000-0x0331ffff, keeps
 	// vertex rings at 0x0372c000 (sprites and the stage) and 0x03740000 up
@@ -682,14 +691,19 @@ INPUT_PORTS_END
 //   text: its font is at tile 0x1020 of the same page). Vertex u/v count
 //   texels from that origin.
 // - 0x60 c0000042 for textured, c0000050 for untextured primitives (colour
-//   source/combiner?). 0xb0 = the draw target, page 0x38 (0x02000000) or
-//   0x39 (0x02096000) in bits 16-25, 0x98 the other one; 0xb8 = clip
-//   01df027f (479, 639). The game's flip (0x18a4) then writes the buffer
-//   just drawn to 0xc0001c24, the display start address. While loading it
-//   stops flipping and draws its "please wait" screens into both buffers in
-//   turn, the one on show included.
-// - Display: 0xc0001c50 = 0x1f81f, a colour key (bit 16 on): the game
-//   clears both buffers to 0xf81f between scenes (0x1854), shown as black.
+//   source/combiner?). 0xb0 = the draw target, page 0x38 or 0x39 in bits
+//   16-25, 0x98 the one on show, swapped in the vblank; 0xb8 = clip 01df027f
+//   (479, 639).
+// - Display: the "MES_MLC" layer controller at 0xc0001c00 (the game's driver
+//   is at 0x945a8, its set-up at 0x12b0). The game enables an RGB layer,
+//   which shows main RAM from 0xc0001c24 (two buffers, 0x02000000 and
+//   0x02096000, swapped at 0x18a4), over the 3D engine's layer, which has a
+//   position and a size (0xc0001c0c/10) but no address: it shows the page in
+//   0x98. 0xc0001c50 = 0x1f81f is the RGB layer's transparent colour (bit 16
+//   on). Only the CPU writes that layer: the boot messages, then clears to
+//   0xf81f between scenes (0x1854) that let the 3D layer through. The key never
+//   applies to the 3D layer, where additive effects do saturate to 0xf81f.
+//   Upstream MAME, which came to the same layers, has the pages at 0x07000000.
 // - 0x70..0x84 draw one primitive (0x8ef48, built at 0x8f17c): 0x78 points
 //   (low 4 bits = vertex count - 1, 3 seen) at 16-float vertices x, y, z, w, ?,
 //   ?, ?, ?, a, r, g, b, u, v, ?, ? in RAM at 0x03000000-0x03ffffff (rings
@@ -707,10 +721,9 @@ INPUT_PORTS_END
 // - IRQ 10 is a periodic timer tick (0xa2d6c, coin debouncer at 0x850 every
 //   second tick); IRQ 1 is the vblank. The handler serves the source read at
 //   0xc0000814 and acks it, so that must name a pending source.
-// - The CPU never reads the frame buffers back (watched over boot, attract,
-//   menus and a fight): it clears them and prints the boot messages in them,
-//   shown from 0x00000008 (4 pixels into the first buffer). Nothing is drawn
-//   into a texture page either. Hardware mode (n3dhw.h) relies on both.
+// - The boot messages are shown from 0x00000008 (4 pixels into the first
+//   buffer of the RGB layer). Nothing is drawn into a texture page. Hardware
+//   mode (n3dhw.h) relies on that.
 // TODO: real 3D (the matrix at 0xe0000300), z, the other state words.
 
 uint16_t nexus3d_state::texword(uint32_t page, uint32_t x, uint32_t y) const
@@ -778,14 +791,6 @@ uint16_t nexus3d_state::texel(prim_state const &st, int u, int v) const
 	}
 }
 
-void nexus3d_state::draw_target_w(offs_t offset, uint32_t data, uint32_t mem_mask)
-{
-	if (offset == 0)
-		m_display_base = data;
-	else
-		m_draw_pitch = data;
-}
-
 void nexus3d_state::vaudit(std::string_view what, uint32_t where, uint32_t value)
 {
 	vaudit_entry &e = m_vaudit[{ what, where }];
@@ -819,23 +824,23 @@ void nexus3d_state::vrender_w(offs_t offset, uint32_t data, uint32_t mem_mask)
 	if (m_vaudit_on)
 	{
 		// the registers the emulation reads, see the VRENDER notes
-		static constexpr uint32_t used[] = { 0x20, 0x28, 0x30, 0x38, 0x40, 0x48, 0x50, 0x54, 0x70, 0x78, 0x84, 0xa0, 0xa4, 0xa8, 0xb0 };
+		static constexpr uint32_t used[] = { 0x20, 0x28, 0x30, 0x38, 0x40, 0x48, 0x50, 0x54, 0x70, 0x78, 0x84, 0x98, 0xa0, 0xa4, 0xa8, 0xb0 };
 		if (std::find(std::begin(used), std::end(used), offset * 4) == std::end(used))
 			vaudit("vrender register, not used", offset * 4, m_vregs[offset]);
 		else if (offset == 0x20 / 4 && (data & 0x1f) != 0x0b && (data & 0x1f) != 0x13)
 			vaudit("vrender 0x20 command, no action", data & 0x1f, data);
 	}
-	if (offset == 0xb0 / 4)
+	if (offset == 0xb0 / 4 || offset == 0x98 / 4)
 	{
-		// The draw target, page 0x38 or 0x39: the first or second frame buffer.
-		uint32_t const page = (m_vregs[0xb0 / 4] >> 16) & 0x3ff;
+		// The target drawn into, the one on show: page 0x38 or 0x39.
+		uint32_t const page = (m_vregs[offset] >> 16) & 0x3ff;
 		if (page == 0x38 || page == 0x39)
-			m_draw_base = 0x02000000 + (page - 0x38) * 0x96000;
+			(offset == 0xb0 / 4 ? m_draw_target : m_show_target) = page - 0x38;
 		else
 		{
 			logerror("draw target page %03x\n", page);
 			if (m_vaudit_on)
-				vaudit("draw target not a frame buffer (ignored)", page, data);
+				vaudit("draw or show target not page 38/39 (ignored)", page, data);
 		}
 	}
 	else if (offset == 0x84 / 4)
@@ -861,7 +866,7 @@ void nexus3d_state::vrender_w(offs_t offset, uint32_t data, uint32_t mem_mask)
 // Command 0x0b (built at 0x8ed50): fill a rectangle of a surface. 0xa0 =
 // page << 16 | RGB565 colour (bits 27+ unknown, 0 seen), 0xa4 = y0 << 16 | x0,
 // 0xa8 = y1 << 16 | x1, inclusive. The game clears its draw target with it,
-// the page then being the one in 0xb0 (0x38/0x39, the frame buffers).
+// the page then being the one in 0xb0 (0x38/0x39).
 void nexus3d_state::fill_rect()
 {
 	uint32_t const w0 = m_vregs[0xa0 / 4], w1 = m_vregs[0xa4 / 4], w2 = m_vregs[0xa8 / 4];
@@ -873,7 +878,7 @@ void nexus3d_state::fill_rect()
 		hw_flush();
 		n3d_hw_op op{};
 		op.type = n3d_hw_op::FILL;
-		op.target = m_draw_base;
+		op.target = m_draw_target;
 		op.data = colour;
 		op.x0 = x0; op.y0 = y0; op.x1 = std::min(x1, 639); op.y1 = std::min(y1, 479);
 		if (op.x0 <= op.x1 && op.y0 <= op.y1)
@@ -881,13 +886,9 @@ void nexus3d_state::fill_rect()
 	}
 	else if (page == ((m_vregs[0xb0 / 4] >> 16) & 0x3ff))
 	{
-		uint16_t *const fb = reinterpret_cast<uint16_t *>(m_fbram.target());
-		uint32_t const fbwords = m_fbram.bytes() / 2;
-		uint32_t const fboff = (m_draw_base - 0x02000000) & 0xffffff;
 		for (int y = y0; y <= std::min(y1, 479); y++)
 			for (int x = x0; x <= std::min(x1, 639); x++)
-				if (uint32_t const idx = (fboff + y * m_draw_pitch) / 2 + x; idx < fbwords)
-					fb[idx] = colour;
+				m_target[m_draw_target][y * 640 + x] = colour;
 	}
 	else
 	{
@@ -941,8 +942,8 @@ void nexus3d_state::draw_primitive()
 		uint64_t const frame = m_screen->frame_number();
 		if (frame >= plfirst && frame <= pllast)
 		{
-			std::fprintf(primlog, "%llu tgt=%08x 28=%08x 30=%08x 38=%08x 40=%08x 48=%08x 50=%08x 54=%08x 60=%08x 70=%08x 78=%08x\n",
-					(unsigned long long)frame, m_draw_base, m_vregs[0x28 / 4], m_vregs[0x30 / 4], m_vregs[0x38 / 4], m_vregs[0x40 / 4],
+			std::fprintf(primlog, "%llu tgt=%u 28=%08x 30=%08x 38=%08x 40=%08x 48=%08x 50=%08x 54=%08x 60=%08x 70=%08x 78=%08x\n",
+					(unsigned long long)frame, m_draw_target, m_vregs[0x28 / 4], m_vregs[0x30 / 4], m_vregs[0x38 / 4], m_vregs[0x40 / 4],
 					m_vregs[0x48 / 4], m_vregs[0x50 / 4], m_vregs[0x54 / 4], m_vregs[0x60 / 4], m_vregs[0x70 / 4], m_vregs[0x78 / 4]);
 			for (int n = 0; n < count; n++)
 			{
@@ -1009,7 +1010,7 @@ void nexus3d_state::draw_primitive()
 }
 
 // Hardware mode: snapshot what the CPU wrote since the last draw, so that the
-// GPU sees the texture and frame buffer words each draw saw.
+// GPU sees the texture words each draw saw.
 void nexus3d_state::hw_flush()
 {
 	n3d_hw_list &l = g_n3d_hw.list;
@@ -1041,26 +1042,36 @@ void nexus3d_state::hw_flush()
 		uint8_t const *const fb = reinterpret_cast<uint8_t const *>(m_fbram.target());
 		runs(m_hw_fbdirty, std::size(m_hw_fbdirty), [&](uint32_t first, uint32_t count) {
 			count = std::min<uint32_t>(count, 0x12c000 / 0x500 - first);
-			l.ops.push_back({ n3d_hw_op::FB, 0x02000000 + first * 0x500, 0, count, uint32_t(l.data.size()) });
+			l.ops.push_back({ n3d_hw_op::RGB, 0, first, count, uint32_t(l.data.size()) });
 			l.data.insert(l.data.end(), fb + first * 0x500, fb + (first + count) * 0x500);
 		});
 	}
 }
 
+void nexus3d_state::hw_display()
+{
+	g_n3d_hw.display_base = m_display_base;
+	g_n3d_hw.color_key = m_color_key;
+	g_n3d_hw.show_target = m_show_target;
+}
+
 // Hardware mode, after a state load: what was recorded belongs to the
-// abandoned timeline. The frame buffers of the state (the GPU's, read back
-// when it was saved) go to the GPU now, so that a screen the game drew once
-// and no longer redraws shows up.
+// abandoned timeline. The state's 3D targets (the GPU's, read back when it was
+// saved) go to the GPU now, so that a screen the game drew once and no longer
+// redraws shows up; the texture RAM and the RGB layer go with full_upload.
 void nexus3d_state::hw_postload()
 {
 	g_n3d_hw.full_upload = true;
 	g_n3d_hw.list.clear();
 	g_n3d_hw.clut_row = -1;
-	std::fill(std::begin(m_hw_fbdirty), std::end(m_hw_fbdirty), ~uint64_t(0));
-	m_hw_fbany = true;
-	hw_flush();
-	g_n3d_hw.display_base = m_display_base;
-	g_n3d_hw.color_key = m_color_key;
+	n3d_hw_list &l = g_n3d_hw.list;
+	for (uint32_t i = 0; i < 2; i++)
+	{
+		l.ops.push_back({ n3d_hw_op::TARGET, i, 0, 480, uint32_t(l.data.size()) });
+		uint8_t const *const src = reinterpret_cast<uint8_t const *>(m_target[i]);
+		l.data.insert(l.data.end(), src, src + sizeof(m_target[i]));
+	}
+	hw_display();
 }
 
 // Hardware mode: draw_triangle's set-up, recorded for the GPU.
@@ -1100,9 +1111,9 @@ void nexus3d_state::hw_triangle(float const *v0, float const *v1, float const *v
 	uint32_t const blend = st.blend ? 0x400 | st.fs | (st.fd << 5) : 0;
 	bool const readsdst = st.blend && ((st.fd & 0xf) == 2 || (st.fd & 0xf) == 4);
 	n3d_hw_op *op = l.ops.empty() ? nullptr : &l.ops.back();
-	if (!op || op->type != n3d_hw_op::TRIS || op->target != m_draw_base || op->data != blend || (readsdst && first))
+	if (!op || op->type != n3d_hw_op::TRIS || op->target != m_draw_target || op->data != blend || (readsdst && first))
 	{
-		l.ops.push_back({ n3d_hw_op::TRIS, m_draw_base, uint32_t(l.verts.size()), 0, blend, 639, 479, 0, 0 });
+		l.ops.push_back({ n3d_hw_op::TRIS, m_draw_target, uint32_t(l.verts.size()), 0, blend, 639, 479, 0, 0 });
 		op = &l.ops.back();
 	}
 	for (float const *p : { v0, v1, v2 })
@@ -1147,9 +1158,7 @@ void nexus3d_state::raster_triangle(float const *v0, float const *v1, float cons
 	int const x0 = std::max(0, int(std::floor(minx))), x1 = std::min(639, int(std::ceil(maxx)) - 1);
 	int const y0 = std::max(0, int(std::floor(miny))), y1 = std::min(479, int(std::ceil(maxy)) - 1);
 
-	uint32_t const fboff = (m_draw_base - 0x02000000) & 0xffffff;
-	uint16_t *const fb = reinterpret_cast<uint16_t *>(m_fbram.target());
-	uint32_t const fbwords = m_fbram.bytes() / 2;
+	uint16_t *const fb = m_target[m_draw_target];
 
 	struct edge { float ax, ay, dx, dy, sign; bool on; };
 	edge e[3];
@@ -1221,7 +1230,6 @@ void nexus3d_state::raster_triangle(float const *v0, float const *v1, float cons
 		if (lo > hi)
 			continue;
 		int const xa = int(lo), xb = int(hi);
-		uint32_t const row = (fboff + y * m_draw_pitch) / 2;
 		float const pyc = y + 0.5f;
 		float const er[3] = { e[0].dx * (pyc - e[0].ay), e[1].dx * (pyc - e[1].ay), e[2].dx * (pyc - e[2].ay) };
 		for (int x = xa; x <= xb; x++)
@@ -1267,9 +1275,7 @@ void nexus3d_state::raster_triangle(float const *v0, float const *v1, float cons
 			{
 				r = mr * 31 >> 8; g = mg * 63 >> 8; b = mb * 31 >> 8;
 			}
-			uint32_t const idx = row + x;
-			if (idx >= fbwords)
-				continue;
+			uint32_t const idx = y * 640 + x;
 			if constexpr (Blend)
 			{
 				int const ia = int(std::clamp(att[0], 0.0f, 1.0f) * 256);
@@ -1302,7 +1308,7 @@ void nexus3d_state::machine_start()
 			[] (void *ctx, offs_t a, u32 mem_mask) { return static_cast<nexus3d_state *>(ctx)->bus_r(a, mem_mask); },
 			[] (void *ctx, offs_t a, u32 data, u32 mem_mask) { static_cast<nexus3d_state *>(ctx)->bus_w(a, data, mem_mask); });
 	bus.add_memory(0x00000000, 0x01ffffff, m_mainram.target(), true);
-	bus.add_memory(0x02000000, 0x02ffffff, m_fbram.target(), true);   // video RAM: two 640x480 RGB565 frame buffers, then 8bpp textures (the game uses all 16 MB)
+	bus.add_memory(0x02000000, 0x02ffffff, m_fbram.target(), true);   // the RGB layer's two 640x480 RGB565 buffers, then 8bpp textures (the game uses all 16 MB)
 	// More RAM, all used: the game decodes data at 0x03000000-0x0331ffff, keeps
 	// vertex rings at 0x0372c000 (sprites and the stage) and 0x03740000 up
 	// (the fighters), and writes 0x03a6-0x03dd, 0x0409-0x0440 and 0x046c.
@@ -1317,14 +1323,13 @@ void nexus3d_state::machine_start()
 		machine().add_notifier(MACHINE_NOTIFY_EXIT, machine_notify_delegate(&nexus3d_state::vaudit_dump, this));
 	}
 	g_n3d_hw.texram = reinterpret_cast<uint16_t const *>(m_texram.target());
-	g_n3d_hw.fbram = reinterpret_cast<uint16_t *>(m_fbram.target());
+	g_n3d_hw.rgbram = reinterpret_cast<uint16_t const *>(m_fbram.target());
+	g_n3d_hw.targets = m_target[0];
 	if (g_n3d_hw.enabled)
 	{
 		// What the CPU writes (the bus and the recompiler report it) marks
 		// what the next draw has to send to the GPU: 2 KB texture tiles, and
-		// rows of the two frame buffers. The CPU clears those and prints the
-		// boot messages in them; it never reads them back (checked over
-		// attract, menus and a fight).
+		// rows of the RGB layer's two buffers.
 		m_hw_texdirty.assign(m_texram.bytes() / 0x800 / 64, 0);
 		bus.add_watch(m_texram.target(), m_texram.bytes(), [] (void *ctx, u32 offset, u32 bytes) {
 					nexus3d_state &st = *static_cast<nexus3d_state *>(ctx);
@@ -1341,7 +1346,9 @@ void nexus3d_state::machine_start()
 		machine().save().register_postload(save_prepost_delegate(FUNC(nexus3d_state::hw_postload), this));
 	}
 	save_item(NAME(m_display_base));
-	save_item(NAME(m_draw_base));
+	save_item(NAME(m_target));
+	save_item(NAME(m_draw_target));
+	save_item(NAME(m_show_target));
 	save_item(NAME(m_color_key));
 	save_item(NAME(m_i2c));
 	save_item(NAME(m_i2c_dev));
