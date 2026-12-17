@@ -1,6 +1,7 @@
 // license:BSD-3-Clause
 // General MIDI SoundFont synthesizer for the Nexus 3D music stream, used when
-// the music QS1000's ROMs (qs1000_midi.u107, qs1001a) are missing. The sound
+// the music QS1000's ROMs (qs1000_midi.u107, qs1001a) are missing or when the
+// player prefers it. The sound
 // CPU's MIDI bytes come in with their emulated time and are applied at the
 // matching output sample (TinySoundFont, 3rdparty/tinysoundfont).
 #ifndef MAME_MISC_NEXUS3D_GM_H
@@ -8,12 +9,17 @@
 
 #pragma once
 
+#include <atomic>
 #include <string>
 #include <vector>
 
 // SoundFont to load: set by the libretro layer (<system>/nexus3d/gm.sf2, or
 // N3D_SF2). Empty or missing file: no synthesizer.
 extern std::string g_n3d_gm_sf2;
+
+// Core option: the SoundFont rather than the QS1000, when both are there. Read
+// once a frame, so that it can be changed during the game.
+extern std::atomic<bool> g_n3d_gm_prefer;
 
 struct tsf;
 
@@ -27,6 +33,8 @@ public:
 	bool load(const char *path);
 	bool active() const { return m_tsf != nullptr; }
 	void midi_byte(uint8_t data, attotime const &time);
+	// Muted: follows the programs and controllers, plays no note.
+	void set_muted(bool muted);
 
 protected:
 	virtual void device_start() override ATTR_COLD;
@@ -43,6 +51,7 @@ private:
 
 	sound_stream *m_stream = nullptr;
 	tsf *m_tsf = nullptr;
+	bool m_muted = false;
 	uint32_t m_font_id = 0;
 	std::vector<float> m_mix;
 

@@ -172,6 +172,7 @@ private:
 	// Without those ROMs, the same MIDI bytes (taken from u46's SBUF) can
 	// play through a General MIDI SoundFont instead.
 	required_device<n3d_gmsynth_device> m_gm;
+	bool m_music_choice = false;           // both can play: g_n3d_gm_prefer decides
 
 //  uint32_t nexus3d_unk2_r();
 //  uint32_t nexus3d_unk3_r();
@@ -1379,16 +1380,16 @@ void nexus3d_state::machine_start()
 	save_item(NAME(m_qs_p1));
 
 	// Without u107 and qs1001a the second chip stays off: no music, or the
-	// SoundFont synthesizer if one is given.
+	// SoundFont synthesizer if one is given. With both, the two follow the MIDI
+	// stream and screen_vblank mutes the one the player does not want.
+	if (!g_n3d_gm_sf2.empty() && m_gm->load(g_n3d_gm_sf2.c_str()))
+		m_qs1000->cpu().set_tx_byte_hook([this] (uint8_t data) { m_gm->midi_byte(data, m_qs1000->cpu().local_time()); });
 	uint8_t *const midi = memregion("qs1000b:cpu")->base();
 	if (midi[0] == 0xff || memregion("qs1000b")->base()[0] == 0xff)
-	{
 		m_qs1000b->cpu().set_disable();
-		if (!g_n3d_gm_sf2.empty() && m_gm->load(g_n3d_gm_sf2.c_str()))
-			m_qs1000->cpu().set_tx_byte_hook([this] (uint8_t data) { m_gm->midi_byte(data, m_qs1000->cpu().local_time()); });
-	}
 	else
 	{
+		m_music_choice = m_gm->active();
 		m_qs1000b->cpu().set_rxd_probe([this] (attotime &next)
 		{
 			// what qs1000b_p3_r would read, without consuming the queue
@@ -1508,6 +1509,13 @@ void nexus3d_state::screen_vblank(int state)
 		// EXTINT1?
 		//IntReq(9);
 		IntReq(1);
+		if (m_music_choice)
+		{
+			bool const sf2 = g_n3d_gm_prefer;
+			m_gm->set_muted(!sf2);
+			if (float const gain = sf2 ? 0.0f : 1.0f; m_qs1000b->user_output_gain() != gain)
+				m_qs1000b->set_user_output_gain(gain);
+		}
 	}
 }
 

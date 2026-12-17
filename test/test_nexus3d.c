@@ -94,6 +94,8 @@ static int GlHostInit(unsigned width, unsigned height)
   return 1;
 }
 
+static unsigned gFrame;
+
 static bool Environment(unsigned cmd, void* data)
 {
   switch (cmd)
@@ -103,10 +105,28 @@ static bool Environment(unsigned cmd, void* data)
     case RETRO_ENVIRONMENT_GET_VARIABLE:
     {
       struct retro_variable* var = data;
+      // N3D_TEST_MUSIC=<frame>:<value>[,...]: the music option from each of these frames on
+      if (strcmp(var->key, "n3d_music") == 0)
+      {
+        static char value[32];
+        value[0] = 0;
+        for (const char* p = getenv("N3D_TEST_MUSIC"); p != NULL && *p; p = strchr(p, ',') ? strchr(p, ',') + 1 : NULL)
+        {
+          unsigned from;
+          char v[32];
+          if (sscanf(p, "%u:%31[^,]", &from, v) == 2 && gFrame >= from)
+            strcpy(value, v);
+        }
+        var->value = value;
+        return value[0] != 0;
+      }
       if (strcmp(var->key, "n3d_renderer") != 0) return false;
       var->value = gGlWanted ? "hardware" : "software";
       return true;
     }
+    case RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE:
+      *(bool*)data = getenv("N3D_TEST_MUSIC") != NULL;
+      return true;
     case RETRO_ENVIRONMENT_SET_HW_RENDER:
     {
       struct retro_hw_render_callback* cb = data;
@@ -194,7 +214,6 @@ static void WavHeader(FILE* f, unsigned rate, uint32_t bytes)
 static void AudioSample(int16_t l, int16_t r) { (void)l; (void)r; }
 static void InputPoll(void) {}
 // N3D_PRESS="frame:port:id:len,...": hold RetroPad button id on port for len frames.
-static unsigned gFrame;
 static int16_t InputState(unsigned port, unsigned device, unsigned index, unsigned id)
 {
   // parsed once: long scripts would otherwise cost a scan per button per frame

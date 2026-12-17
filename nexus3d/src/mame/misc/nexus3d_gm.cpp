@@ -11,6 +11,7 @@
 #include "tinysoundfont/tsf.h"
 
 std::string g_n3d_gm_sf2;
+std::atomic<bool> g_n3d_gm_prefer{false};
 
 DEFINE_DEVICE_TYPE(N3D_GMSYNTH, n3d_gmsynth_device, "n3d_gmsynth", "General MIDI SoundFont synthesizer")
 
@@ -64,7 +65,7 @@ bool n3d_gmsynth_device::load(const char *path)
 	init_channels();
 	// identifies the font in save states (voices refer to its regions)
 	m_font_id = uint32_t(size) ^ uint32_t(tsf_get_presetcount(m_tsf)) << 24 | 1;
-	std::fprintf(stderr, "[n3d] music: General MIDI SoundFont %s\n", path);
+	std::fprintf(stderr, "[n3d] General MIDI SoundFont %s\n", path);
 	return true;
 }
 
@@ -109,13 +110,23 @@ void n3d_gmsynth_device::midi_byte(uint8_t data, attotime const &time)
 	m_ev_msg[i] = m_status | m_data[0] << 8 | m_data[1] << 16;
 }
 
+void n3d_gmsynth_device::set_muted(bool muted)
+{
+	if (muted == m_muted)
+		return;
+	m_stream->update();
+	m_muted = muted;
+	for (int v = 0; m_tsf && v < m_tsf->voiceNum; v++)
+		m_tsf->voices[v].playingPreset = -1;
+}
+
 void n3d_gmsynth_device::apply(uint32_t msg)
 {
 	int const ch = msg & 0x0f, d1 = msg >> 8 & 0x7f, d2 = msg >> 16 & 0x7f;
 	switch (msg & 0xf0)
 	{
 	case 0x80: tsf_channel_note_off(m_tsf, ch, d1); break;
-	case 0x90: tsf_channel_note_on(m_tsf, ch, d1, d2 / 127.0f); break;
+	case 0x90: if (!m_muted) tsf_channel_note_on(m_tsf, ch, d1, d2 / 127.0f); break;
 	case 0xb0: tsf_channel_midi_control(m_tsf, ch, d1, d2); break;
 	case 0xc0: tsf_channel_set_presetnumber(m_tsf, ch, d1, ch == 9); break;
 	case 0xe0: tsf_channel_set_pitchwheel(m_tsf, ch, d1 | d2 << 7); break;
@@ -153,8 +164,15 @@ void n3d_gmsynth_device::sound_stream_update(sound_stream &stream)
 			apply(m_ev_msg[i]);
 			m_tail++;
 		}
-		tsf_render_float(m_tsf, &m_mix[pos * 2], until - pos, 0);
+		if (!m_muted)
+			tsf_render_float(m_tsf, &m_mix[pos * 2], until - pos, 0);
 		pos = until;
+	}
+	if (m_muted)
+	{
+		stream.fill(0, 0);
+		stream.fill(1, 0);
+		return;
 	}
 	for (int s = 0; s < samples; s++)
 	{

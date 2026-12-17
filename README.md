@@ -44,8 +44,8 @@ The core offers two options:
    | `qs1000_midi.u107` | 32768 | `afd5263d` |
    | `qs1001a` | 524288 | `d13c6407` |
 
-2. **SoundFont (approximation).** If either ROM is missing, the core plays the same MIDI
-   stream through [TinySoundFont](https://github.com/schellingb/TinySoundFont).
+2. **SoundFont (approximation).** If either ROM is missing, or if the `n3d_music` option
+   is set to `SoundFont`, the core plays the same MIDI stream through [TinySoundFont](https://github.com/schellingb/TinySoundFont).
    Put any General MIDI SoundFont at:
 
    ```
@@ -81,6 +81,7 @@ The clock follows the host's; setting it in the menu has no effect.
 | Option | Values | Effect |
 |---|---|---|
 | `n3d_renderer` | `hardware` (default), `software` | Video renderer. Takes effect after a restart. |
+| `n3d_music` | `Emulated` (default), `SoundFont` | Music source, if both are installed. Can be changed during the game. |
 
 ## Build
 

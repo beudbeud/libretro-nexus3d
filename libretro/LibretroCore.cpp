@@ -15,6 +15,7 @@
 
 extern std::atomic<uint32_t> g_n3d_joy[2];
 extern std::string g_n3d_gm_sf2;
+extern std::atomic<bool> g_n3d_gm_prefer;
 
 static retro_environment_t gEnvironmentCb = nullptr;
 static retro_input_state_t gInputStateCb = nullptr;
@@ -103,6 +104,7 @@ RETRO_API void retro_set_environment(retro_environment_t cb)
   gEnvironmentCb = cb;
   static const struct retro_variable kVars[] = {
     { "n3d_renderer", "Video renderer (restart); hardware|software" },
+    { "n3d_music", "Music; Emulated|SoundFont" },
     { nullptr, nullptr },
   };
   cb(RETRO_ENVIRONMENT_SET_VARIABLES, (void*)kVars);
@@ -112,6 +114,14 @@ RETRO_API void retro_set_audio_sample(retro_audio_sample_t) {}
 RETRO_API void retro_set_audio_sample_batch(retro_audio_sample_batch_t cb) { gAudioBatchCb = cb; }
 RETRO_API void retro_set_input_poll(retro_input_poll_t cb) { gInputPollCb = cb; }
 RETRO_API void retro_set_input_state(retro_input_state_t cb) { gInputStateCb = cb; }
+
+// The music heard when both its ROMs and a SoundFont are there.
+static void ReadMusicOption()
+{
+  struct retro_variable var = { "n3d_music", nullptr };
+  if (gEnvironmentCb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value != nullptr)
+    g_n3d_gm_prefer = std::strcmp(var.value, "SoundFont") == 0;
+}
 
 // RetroPad -> cabinet, in the bit order of g_n3d_joy (see nexus3d.cpp).
 static void ReadInputs()
@@ -194,12 +204,14 @@ RETRO_API bool retro_load_game(const struct retro_game_info* game)
   g_n3d_hw.take(gHwList);   // nothing left from an earlier game
   gHwList.clear();
 
-  // General MIDI SoundFont for the music when its QS1000 ROMs are missing.
+  // General MIDI SoundFont for the music, instead of its QS1000 ROMs.
   g_n3d_gm_sf2.clear();
   if (const char* sf2 = std::getenv("N3D_SF2"))
     g_n3d_gm_sf2 = sf2;
   else if (!gSystemDirectory.empty())
     g_n3d_gm_sf2 = gSystemDirectory + "/nexus3d/gm.sf2";
+  g_n3d_gm_prefer = false;
+  ReadMusicOption();
 
   std::string const path = game->path;
   std::string const romDir = DirName(path);
@@ -247,6 +259,8 @@ RETRO_API void retro_run(void)
   // Inputs latched while the machine is parked at the frame gate: read any
   // earlier and the emulation thread sees them at a point that depends on host speed.
   ReadInputs();
+  if (bool changed = false; gEnvironmentCb(RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE, &changed) && changed)
+    ReadMusicOption();
   uint32_t width = 0, height = 0, pitch = 0;
   const uint32_t* pixels = nullptr;
   uint32_t displayBase = 0, colorKey = 0, showTarget = 0;
