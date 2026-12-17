@@ -19,12 +19,13 @@ It runs on Linux x86-64 and aarch64 (GL 3.3 or GLES 3.0).
 
 Known issues:
 
-- The test mode shows a black screen for about two and a half minutes before the input test.
+- The real-time clock is not emulated: the clock setting always starts from 2000/00/00.
 - Instrument envelopes, filters and effects of the QS1000 are not emulated, so the music
   does not sound exactly like the arcade board.
 - Some purple effects show small black holes.
 
-Speed on a Raspberry Pi 5 with the hardware renderer: 105 to 170 fps (the game runs at 60).
+Speed on a Raspberry Pi 5 with the hardware renderer: about 245 fps on average, 100 at the
+lowest (the game runs at 60).
 
 ## ROMs
 
@@ -68,6 +69,13 @@ If neither is available, the game runs without music.
 | Select | Coin |
 | R3 (player 1) | Test |
 | L3 (player 1) | Service |
+
+### Service menu
+
+Press Test (R3) to open it. Move with the joystick, press button 1 to edit a value (it
+turns yellow), change it with the joystick and press button 1 again. The menu sets free
+play, difficulty, round time and the music and effects volumes. After "SAVE & EXIT" the
+game asks for a power cycle: close the game and start it again. The settings are kept.
 
 ## Core options
 

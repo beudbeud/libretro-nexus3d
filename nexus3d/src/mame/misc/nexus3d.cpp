@@ -642,7 +642,9 @@ INPUT_PORTS_END
 //   (height/2 - 1) << 24 of the texture inside the page, in words; 0x50 bits
 //   25/26 = bit 9 of x/y, bits 18-20 the format: 2 8bpp (sprites), 4 RGB565
 //   (stage backgrounds), 0 4bpp (the dialogue font, high nibble of each
-//   byte first). Vertex u/v count texels from that origin.
+//   byte first), bit 16 = the texture is a map of 8x8 tiles (the test mode's
+//   text: its font is at tile 0x1020 of the same page). Vertex u/v count
+//   texels from that origin.
 // - 0x60 c0000042 for textured, c0000050 for untextured primitives (colour
 //   source/combiner?). 0xb0 = the draw target, page 0x38 (0x02000000) or
 //   0x39 (0x02096000) in bits 16-25, 0x98 the other one; 0xb8 = clip
@@ -653,7 +655,7 @@ INPUT_PORTS_END
 // - Display: 0xc0001c50 = 0x1f81f, a colour key (bit 16 on): the game
 //   clears both buffers to 0xf81f between scenes (0x1854), shown as black.
 // - 0x70..0x84 draw one primitive (0x8ef48, built at 0x8f17c): 0x78 points
-//   (low byte = vertex count - 1, 3 seen) at 16-float vertices x, y, z, w, ?,
+//   (low 4 bits = vertex count - 1, 3 seen) at 16-float vertices x, y, z, w, ?,
 //   ?, ?, ?, a, r, g, b, u, v, ?, ? in RAM at 0x03000000-0x03ffffff (rings
 //   at 0x0372c000 for sprites, 0x800 bytes a stage quad, and from 0x03740000
 //   for the fighters), one primitive per 0x100 bytes. x/y are screen pixels
@@ -703,7 +705,7 @@ nexus3d_state::prim_state nexus3d_state::decode_prim_state() const
 	st.oy = (((t1 >> 8) & 0xff) << 1) | (BIT(t0, 26) << 9);
 	st.w = (((t1 >> 16) & 0xff) + 1) << 1;
 	st.h = ((t1 >> 24) + 1) << 1;
-	st.fmt = (t0 >> 18) & 7;
+	st.fmt = ((t0 >> 18) & 7) | (BIT(t0, 16) << 3);
 	st.fs = m_vregs[0x30 / 4] & 0x1f;
 	st.fd = (m_vregs[0x30 / 4] >> 5) & 0x1f;
 	return st;
@@ -728,6 +730,12 @@ uint16_t nexus3d_state::texel(prim_state const &st, int u, int v) const
 		uint32_t const uu = wrap(uint32_t(u), st.w * 2);
 		uint16_t const pair = texword(st.page, st.ox + (uu >> 1), y);
 		return m_clut[(uu & 1) ? (pair >> 8) : (pair & 0xff)];
+	}
+	case 12:  // RGB565 through a map of 8x8 tiles, one word each: tile x in bits 0-5, y in 6-12
+	{
+		uint32_t const uu = wrap(uint32_t(u), st.w * 8), vv = wrap(uint32_t(v), st.h * 8);
+		uint16_t const tile = texword(st.page, st.ox + (uu >> 3), st.oy + (vv >> 3));
+		return texword(st.page, ((tile & 0x3f) << 3) | (uu & 7), (((tile >> 6) & 0x7f) << 3) | (vv & 7));
 	}
 	default:  // direct RGB565 (format 4, stage backgrounds)
 		return texword(st.page, st.ox + wrap(uint32_t(u), st.w), y);
@@ -859,15 +867,20 @@ void nexus3d_state::draw_primitive()
 {
 	// 0x78 = vertex address | (count - 1). 0x70 bit 25 comes from the game's
 	// primitive type table at 0xe3644 (the only type seen).
-	uint32_t const vptr = m_vregs[0x78 / 4] & ~0xff;
-	int const count = (m_vregs[0x78 / 4] & 0xff) + 1;
-	if (count < 3 || vptr < 0x03000000 || vptr + count * 64 > 0x04000000)
+	uint32_t const vptr = m_vregs[0x78 / 4] & ~0xf;
+	int const count = (m_vregs[0x78 / 4] & 0xf) + 1;
+	uint8_t const *vram = nullptr;
+	if (vptr >= 0x03000000 && vptr + count * 64 <= 0x04000000)
+		vram = reinterpret_cast<uint8_t const *>(m_vtxram.target()) + (vptr - 0x03000000);
+	else if (vptr >= 0x04000000 && vptr + count * 64 <= 0x05000000)   // the test mode's text
+		vram = reinterpret_cast<uint8_t const *>(m_ram46.target()) + (vptr - 0x04000000);
+	if (count < 3 || !vram)
 	{
 		if (m_vaudit_on)
 			vaudit("primitive dropped (count, vertex address)", count, vptr);
 		return;
 	}
-	float const *const fv = reinterpret_cast<float const *>(m_vtxram.target()) + (vptr - 0x03000000) / 4;
+	float const *const fv = reinterpret_cast<float const *>(vram);
 
 	// N3D_PRIMLOG=<first frame>:<last frame>:<file>: every primitive, its state and vertices.
 	static FILE *primlog = nullptr;
@@ -919,10 +932,10 @@ void nexus3d_state::draw_primitive()
 			vaudit("prim 0x30 blend factors (fs | fd << 5)", st.fs | st.fd << 5, flags);
 		if (st.textured)
 		{
-			vaudit("prim texture format (0x50 bits 18-20)", st.fmt, m_vregs[0x50 / 4]);
-			if (m_vregs[0x50 / 4] & ~0x061c0000U)
-				vaudit("prim 0x50 bits not decoded", m_vregs[0x50 / 4] & ~0x061c0000U, m_vregs[0x50 / 4]);
-			if (st.fmt != 2 && st.fmt != 4 && st.fmt != 0)
+			vaudit("prim texture format (0x50 bits 18-20, 8 = tiled)", st.fmt, m_vregs[0x50 / 4]);
+			if (m_vregs[0x50 / 4] & ~0x061d0000U)
+				vaudit("prim 0x50 bits not decoded", m_vregs[0x50 / 4] & ~0x061d0000U, m_vregs[0x50 / 4]);
+			if (st.fmt != 2 && st.fmt != 4 && st.fmt != 0 && st.fmt != 12)
 				vaudit("prim texture format unknown", st.fmt, m_vregs[0x50 / 4]);
 		}
 		if (st.keyed && !st.textured)
@@ -938,7 +951,7 @@ void nexus3d_state::draw_primitive()
 			for (int i = 8; i < 12; i++)
 				if (v[i] < 0.0f || v[i] > 1.0f)
 					vaudit("prim vertex colour out of 0..1 (clamped)", i, std::bit_cast<uint32_t>(v[i]));
-			if (st.textured && (v[12] < 0.0f || v[13] < 0.0f || v[12] > float(st.w * (st.fmt == 0 ? 4 : st.fmt == 2 ? 2 : 1)) || v[13] > float(st.h)))
+			if (st.textured && (v[12] < 0.0f || v[13] < 0.0f || v[12] > float(st.w * (st.fmt == 0 ? 4 : st.fmt == 2 ? 2 : st.fmt == 12 ? 8 : 1)) || v[13] > float(st.h * (st.fmt == 12 ? 8 : 1))))
 				vaudit("prim u/v outside the texture (wrapped)", st.fmt, std::bit_cast<uint32_t>(v[12] < 0.0f || v[12] > float(st.w) ? v[12] : v[13]));
 		}
 	}
